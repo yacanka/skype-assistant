@@ -13,19 +13,19 @@ namespace SkypeAssistant
         private static readonly Condition Row = new OrCondition(
             new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.ListItem),
             SkypeCapture.Marker(Rows), SkypeCapture.Marker(Dividers));
-        private static readonly Condition Author = SkypeCapture.Marker("idAuthorName_Automation", "idAuthorName");
-        private static readonly Condition Body = SkypeCapture.Marker("idMessage-MessageItem", "idMessage-StoryItem");
-        private static readonly Condition Sent = SkypeCapture.Marker("TextItemSent");
-        private static readonly Condition Received = SkypeCapture.Marker("TextItemReceived");
-        private static readonly Condition Divider = SkypeCapture.Marker(Dividers);
-        private static readonly Condition Unsent = SkypeCapture.Marker("idSendingIcon", "SendFailedIcon", "ErrorLabel", "idReadMoreLink-Original");
+        private static readonly string[] Author = { "idAuthorName_Automation", "idAuthorName" };
+        private static readonly string[] Body = { "idMessage-MessageItem", "idMessage-StoryItem" };
+        private static readonly string[] Unsent = { "idSendingIcon", "SendFailedIcon", "ErrorLabel", "idReadMoreLink-Original" };
+        private static readonly Condition Details = SkypeCapture.Marker(Author.Concat(Body).Concat(Unsent)
+            .Concat(Dividers).Concat(new[] { "TextItemSent", "TextItemReceived" }).ToArray());
+        private static readonly TreeWalker RowParents = new TreeWalker(new OrCondition(History, Row));
 
-        internal static AutomationElement Locate(AutomationElement root, int pid)
+        internal static AutomationElement Locate(AutomationElement root, int pid, bool minimized = false)
         {
             AutomationElement leaf = null;
             foreach (AutomationElement candidate in root.FindAll(TreeScope.Descendants, History))
             {
-                if (candidate.Current.ProcessId != pid || !Visible(candidate))
+                if (candidate.Current.ProcessId != pid || (!minimized && !Visible(candidate)))
                     continue;
                 if (leaf == null || DescendsFrom(candidate, leaf))
                     leaf = candidate;
@@ -39,51 +39,167 @@ namespace SkypeAssistant
 
         internal static string Read(AutomationElement history, string selfDisplayName, string peer)
         {
-            RequireLatest(history);
-            AutomationElementCollection rows = history.FindAll(TreeScope.Descendants, Row);
-            var transcript = new TranscriptTail(peer);
-            for (int i = rows.Count - 1; i >= 0; i--)
-            {
-                AutomationElement row = rows[i];
-                if (NestedRow(row, history))
-                    continue;
-                AutomationElementCollection bodies = row.FindAll(TreeScope.Element | TreeScope.Descendants, Body);
-                if (bodies.Count == 0 && Contains(row, Divider))
-                    continue;
-                if (bodies.Count != 1)
-                    throw new InvalidOperationException("Skype bir iletiyi tek bir tam metin olarak sunmadı. Bu konuşmadaki öğe türü desteklenmiyor.");
+            return ReadTail(history, selfDisplayName, peer, null, false);
+        }
 
-                foreach (AutomationElement state in row.FindAll(TreeScope.Descendants, Unsent))
+        internal static WatchReading ReadForWatch(AutomationElement history, string selfDisplayName, string peer, string key, string title, bool minimized = false)
+        {
+            var messages = new List<WatchMessage>();
+            string text = ReadTail(history, selfDisplayName, peer, messages, minimized);
+            if (text == null || !StillLatest(history, selfDisplayName, peer, messages.FirstOrDefault(), minimized))
+                return WatchReading.RetryObservation;
+            messages.Reverse();
+            return new WatchReading(key, title, text, messages.ToArray());
+        }
+
+        internal static bool StillLatest(AutomationElement history, string selfDisplayName, string peer, WatchMessage expected, bool minimized)
+        {
+            var newest = new List<WatchMessage>(1);
+            string verified = ReadTail(history, selfDisplayName, peer, newest, minimized, true);
+            if (verified == null || newest.Count == 0)
+                return verified != null && expected == null;
+            return expected != null && newest[0].Id == expected.Id;
+        }
+
+        private static IEnumerable<AutomationElement> LatestRows(AutomationElement history, bool newestOnly)
+        {
+            if (newestOnly)
+            {
+                for (var row = RowParents.GetLastChild(history); row != null; row = RowParents.GetPreviousSibling(row))
                 {
-                    if (Visible(state))
-                        throw new InvalidOperationException("Konuşmada tamamlanmamış bir ileti var. Uzun iletiyi genişletin veya gönderimin bitmesini bekleyin.");
+                    if (NestedRow(row, history))
+                        throw UnsupportedRow();
+                    yield return row;
                 }
-                bool sent = Contains(row, Sent);
-                bool received = Contains(row, Received);
+            }
+            else
+            {
+                AutomationElementCollection rows = history.FindAll(TreeScope.Descendants, Row);
+                for (int i = rows.Count - 1; i >= 0; i--)
+                    if (!NestedRow(rows[i], history))
+                        yield return rows[i];
+            }
+        }
+
+        private static string ReadTail(AutomationElement history, string selfDisplayName, string peer, List<WatchMessage> messages,
+            bool minimized, bool newestOnly = false)
+        {
+            bool watch = messages != null;
+            bool scrollKnown = newestOnly || RequireLatest(history, watch, minimized);
+            var transcript = new TranscriptTail(peer);
+            var cache = new CacheRequest();
+            cache.Add(AutomationElement.AutomationIdProperty);
+            cache.Add(AutomationElement.ClassNameProperty);
+            cache.Add(AutomationElement.NameProperty);
+            cache.Add(AutomationElement.IsOffscreenProperty);
+            cache.Add(AutomationElement.BoundingRectangleProperty);
+            AutomationElement lastRow = null;
+            var rowIds = new HashSet<string>(StringComparer.Ordinal);
+            foreach (AutomationElement row in LatestRows(history, newestOnly))
+            {
+                if (lastRow == null)
+                    lastRow = row;
+                AutomationElementCollection details;
+                using (cache.Activate())
+                    details = row.FindAll(TreeScope.Element | TreeScope.Descendants, Details);
+                AutomationElement bodyElement = null;
+                string speaker = null;
+                bool divider = false, sent = false, received = false, unfinished = false;
+                foreach (AutomationElement element in details)
+                {
+                    var info = element.Cached;
+                    string id = info.AutomationId, kind = info.ClassName;
+                    if (Body.Contains(id) || Body.Contains(kind))
+                    {
+                        if (bodyElement != null)
+                            throw UnsupportedRow();
+                        bodyElement = element;
+                    }
+                    if ((Author.Contains(id) || Author.Contains(kind)) && !String.IsNullOrWhiteSpace(info.Name))
+                    {
+                        string name = info.Name.Trim();
+                        if (speaker != null && speaker != name)
+                            throw TranscriptTail.UnknownAuthor();
+                        speaker = name;
+                    }
+                    if (Unsent.Contains(id) || Unsent.Contains(kind))
+                    {
+                        var rect = info.BoundingRectangle;
+                        unfinished |= minimized || (!info.IsOffscreen && !rect.IsEmpty && rect.Width > 0 && rect.Height > 0);
+                    }
+                    divider |= Dividers.Contains(id) || Dividers.Contains(kind);
+                    sent |= id == "TextItemSent" || kind == "TextItemSent";
+                    received |= id == "TextItemReceived" || kind == "TextItemReceived";
+                }
+                if (bodyElement == null && divider)
+                    continue;
+                if (bodyElement == null && minimized)
+                    return null;
+                if (bodyElement == null)
+                    throw UnsupportedRow();
+                if (unfinished && minimized)
+                    return null;
+                if (unfinished)
+                    throw new InvalidOperationException("Konuşmada tamamlanmamış bir ileti var. Uzun iletiyi genişletin veya gönderimin bitmesini bekleyin.");
                 if (sent && received)
                     throw TranscriptTail.UnknownAuthor();
                 bool? outgoing = sent || received ? (bool?)sent : null;
-                string body = ReadBody(bodies[0]);
-                string speaker = ReadAuthor(row);
-                if (!transcript.AddEarlier(body, speaker, outgoing, selfDisplayName))
+                string body = ReadBody(bodyElement);
+                bool self;
+                int previousCount = transcript.Count;
+                bool more = transcript.AddEarlier(body, speaker, outgoing, selfDisplayName, out self);
+                if (watch && previousCount != transcript.Count)
+                {
+                    string rowId = SkypeCapture.RuntimeKey(row);
+                    if (!rowIds.Add(rowId))
+                        throw UnsupportedRow();
+                    string name = speaker ?? "";
+                    string id = rowId + "|" + (self ? "1" : "0") + "|" + name.Length + "|" + name + body;
+                    messages.Add(new WatchMessage(id, body, self));
+                }
+                if (!more || newestOnly)
                     break;
             }
-            RequireLatest(history);
+            bool stillKnown = RequireLatest(history, watch, minimized);
+            if (watch && transcript.Count == 0)
+            {
+                if (!ConfirmedEmpty(history))
+                {
+                    if (minimized && lastRow == null)
+                        return null;
+                    throw UnsupportedRow();
+                }
+                return "";
+            }
+            if (watch && (!scrollKnown || !stillKnown))
+            {
+                object raw;
+                if (lastRow == null || (!minimized && !Visible(lastRow)) ||
+                    !history.TryGetCurrentPattern(ItemContainerPattern.Pattern, out raw))
+                {
+                    if (minimized)
+                        return null;
+                    throw ScrollToEnd();
+                }
+                if (((ItemContainerPattern)raw).FindItemByProperty(lastRow, null, null) != null)
+                    throw ScrollToEnd();
+            }
             return transcript.Finish();
         }
 
-        private static string ReadAuthor(AutomationElement row)
+        private static bool ConfirmedEmpty(AutomationElement history)
         {
-            var names = new HashSet<string>(StringComparer.Ordinal);
-            foreach (AutomationElement label in row.FindAll(TreeScope.Descendants, Author))
-            {
-                string name = label.Current.Name;
-                if (!String.IsNullOrWhiteSpace(name))
-                    names.Add(name.Trim());
-            }
-            if (names.Count > 1)
-                throw TranscriptTail.UnknownAuthor();
-            return names.FirstOrDefault();
+            object raw;
+            if (history.TryGetCurrentPattern(ItemContainerPattern.Pattern, out raw))
+                return ((ItemContainerPattern)raw).FindItemByProperty(null, null, null) == null;
+            if (history.TryGetCurrentPattern(GridPattern.Pattern, out raw))
+                return ((GridPattern)raw).Current.RowCount == 0;
+            return false;
+        }
+
+        private static InvalidOperationException UnsupportedRow()
+        {
+            return new InvalidOperationException("Skype bir iletiyi tek bir tam metin olarak sunmadı. Bu konuşmadaki öğe türü desteklenmiyor.");
         }
 
         private static string ReadBody(AutomationElement element)
@@ -106,14 +222,24 @@ namespace SkypeAssistant
             throw new InvalidOperationException("Skype bir iletinin tam metnini erişilebilirlik arayüzüne sunmadı.");
         }
 
-        private static void RequireLatest(AutomationElement history)
+        private static bool RequireLatest(AutomationElement history, bool watch, bool minimized)
         {
             object raw;
-            if (history.TryGetCurrentPattern(ScrollPattern.Pattern, out raw))
+            bool hasScroll = history.TryGetCurrentPattern(ScrollPattern.Pattern, out raw);
+            bool known = hasScroll;
+            if (hasScroll)
             {
                 ScrollPattern.ScrollPatternInformation scroll = ((ScrollPattern)raw).Current;
-                if (scroll.VerticallyScrollable && scroll.VerticalScrollPercent < 99.999)
-                    throw ScrollToEnd();
+                if (scroll.VerticallyScrollable)
+                {
+                    double percent = scroll.VerticalScrollPercent;
+                    if (minimized && (Double.IsNaN(percent) || percent < 0))
+                        known = false;
+                    else if (!(percent >= (watch ? 100 : 99.999)))
+                        throw ScrollToEnd();
+                }
+                if (minimized && !scroll.VerticallyScrollable)
+                    known = false;
             }
             foreach (AutomationElement bar in history.FindAll(TreeScope.Descendants,
                 new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.ScrollBar)))
@@ -122,14 +248,16 @@ namespace SkypeAssistant
                     continue;
                 if (!bar.TryGetCurrentPattern(RangeValuePattern.Pattern, out raw))
                 {
-                    if (!history.TryGetCurrentPattern(ScrollPattern.Pattern, out raw))
+                    if (!hasScroll)
                         throw ScrollToEnd();
                     continue;
                 }
                 RangeValuePattern.RangeValuePatternInformation value = ((RangeValuePattern)raw).Current;
-                if (value.Value < value.Maximum - 0.001)
+                if (!(value.Value >= value.Maximum - (watch ? 0 : 0.001)))
                     throw ScrollToEnd();
+                known = true;
             }
+            return known;
         }
 
         private static InvalidOperationException ScrollToEnd()
@@ -139,17 +267,10 @@ namespace SkypeAssistant
 
         private static bool NestedRow(AutomationElement row, AutomationElement history)
         {
-            var walker = TreeWalker.RawViewWalker;
-            for (AutomationElement parent = walker.GetParent(row); parent != null; parent = walker.GetParent(parent))
-            {
-                if (Automation.Compare(parent, history))
-                    return false;
-                var info = parent.Current;
-                if (info.ControlType == ControlType.ListItem || Rows.Contains(info.AutomationId) ||
-                    Rows.Contains(info.ClassName) || Dividers.Contains(info.AutomationId) || Dividers.Contains(info.ClassName))
-                    return true;
-            }
-            throw new InvalidOperationException("Skype sohbet geçmişi okuma sırasında değişti.");
+            AutomationElement parent = RowParents.GetParent(row);
+            if (parent == null)
+                throw new InvalidOperationException("Skype sohbet geçmişi okuma sırasında değişti.");
+            return !Automation.Compare(parent, history);
         }
 
         private static bool DescendsFrom(AutomationElement child, AutomationElement ancestor)
@@ -159,11 +280,6 @@ namespace SkypeAssistant
                 if (Automation.Compare(item, ancestor))
                     return true;
             return false;
-        }
-
-        private static bool Contains(AutomationElement root, Condition condition)
-        {
-            return root.FindFirst(TreeScope.Element | TreeScope.Descendants, condition) != null;
         }
 
         private static bool Visible(AutomationElement element)

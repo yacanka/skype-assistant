@@ -28,6 +28,13 @@ namespace SkypeAssistant
 
     internal sealed class AssistantSettings : ApplicationSettingsBase
     {
+        [UserScopedSetting, DefaultSettingValue("True")]
+        public bool AutomaticSuggestions
+        {
+            get { return (bool)this["AutomaticSuggestions"]; }
+            set { this["AutomaticSuggestions"] = value; }
+        }
+
         [UserScopedSetting, DefaultSettingValue("")]
         public string OutlookAssembly
         {
@@ -92,6 +99,12 @@ namespace SkypeAssistant
         private readonly NotifyIcon tray;
         private readonly Icon appIcon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
         private readonly AssistantSettings settings = new AssistantSettings();
+        private readonly Timer pollTimer = new Timer { Interval = 2000 };
+        private readonly ToolStripMenuItem automaticMode = new ToolStripMenuItem("Otomatik yanıt önerileri") { CheckOnClick = true };
+        private readonly ToolStripMenuItem openSuggestion = new ToolStripMenuItem("Son otomatik öneriyi aç") { Enabled = false };
+        private AutomaticReplies automatic;
+        private WatchReading suggestedChat;
+        private string suggestedReply;
         private string selfDisplayName;
         private bool busy;
         private bool stopping;
@@ -99,8 +112,15 @@ namespace SkypeAssistant
 
         internal AssistantContext()
         {
-            try { selfDisplayName = settings.SkypeDisplayName; }
+            try
+            {
+                selfDisplayName = settings.SkypeDisplayName;
+                automaticMode.Checked = settings.AutomaticSuggestions;
+            }
             catch (ConfigurationErrorsException) { selfDisplayName = String.Empty; }
+            menu.Items.Add(automaticMode);
+            menu.Items.Add(openSuggestion);
+            menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add("Outlook asistanını seç…", null, delegate { if (!busy) ChooseAssembly(); });
             menu.Items.Add("Skype görünen adım…", null, delegate { if (!busy) EditDisplayName(); });
             menu.Items.Add("Çıkış", null, delegate { ExitThread(); });
@@ -112,8 +132,90 @@ namespace SkypeAssistant
                 Visible = true
             };
             tray.DoubleClick += delegate { if (!busy) ChooseAssembly(); };
+            tray.BalloonTipClicked += delegate { OpenSuggestion(); };
+            openSuggestion.Click += delegate { OpenSuggestion(); };
+            automaticMode.CheckedChanged += delegate
+            {
+                RestartAutomatic();
+                try
+                {
+                    settings.AutomaticSuggestions = automaticMode.Checked;
+                    settings.Save();
+                }
+                catch (ConfigurationErrorsException) { Notify("Otomatik öneri tercihi bu oturumda uygulandı. Ayar kaydedilemedi."); }
+            };
+            pollTimer.Tick += async delegate
+            {
+                var monitor = automatic;
+                if (monitor != null) await monitor.PollAsync();
+            };
             shortcut.Triggered += OnShortcut;
-            tray.ShowBalloonTip(4000, "Skype Yanıt Asistanı", "Skype sohbetini açıp Ctrl+Alt+F8 tuşlarına bas.", ToolTipIcon.Info);
+            RestartAutomatic();
+            string startMessage = automaticMode.Checked
+                ? "Otomatik yanıt önerileri açık. Tercihini bu simgenin menüsünden değiştirebilirsin."
+                : "Skype sohbetini açıp Ctrl+Alt+F8 tuşlarına bas.";
+            tray.ShowBalloonTip(4000, "Skype Yanıt Asistanı", startMessage, ToolTipIcon.Info);
+        }
+
+        private void RestartAutomatic()
+        {
+            pollTimer.Stop();
+            if (automatic != null) automatic.Dispose();
+            automatic = null;
+            ClearSuggestion();
+            if (stopping || !automaticMode.Checked) return;
+
+            IntPtr watchedWindow = IntPtr.Zero;
+            string confirmedKey = null;
+            string displayName = selfDisplayName;
+            automatic = new AutomaticReplies(
+                () => Task.Run(() => SkypeCapture.Observe(ref watchedWindow, displayName, ref confirmedKey)),
+                (chat, token) =>
+                {
+                    string path = ConfiguredAssembly();
+                    if (path == null)
+                        throw new InvalidOperationException("Bildirim alanındaki menüden “Outlook asistanını seç…” ile Ask.ai.dll dosyasını seç.");
+                    return ReplyService.GenerateAsync(path, chat.Transcript, null, null, token);
+                },
+                (chat, reply) =>
+                {
+                    suggestedChat = chat;
+                    suggestedReply = reply;
+                    openSuggestion.Enabled = true;
+                    tray.ShowBalloonTip(5000, "Otomatik yanıt önerisi hazır", "Son öneriyi görüntülemek için tıkla.", ToolTipIcon.Info);
+                },
+                ClearSuggestion,
+                message => tray.ShowBalloonTip(5000, "Otomatik öneri hazırlanamadı", message, ToolTipIcon.Warning));
+            pollTimer.Start();
+        }
+
+        private void ClearSuggestion()
+        {
+            suggestedChat = null;
+            suggestedReply = null;
+            openSuggestion.Enabled = false;
+        }
+
+        private async void OpenSuggestion()
+        {
+            if (busy || stopping || suggestedChat == null) return;
+            var monitor = automatic;
+            var chat = suggestedChat;
+            busy = true;
+            try
+            {
+                if (!await monitor.ConfirmReadyAsync(chat) || stopping || chat != suggestedChat)
+                {
+                    if (!stopping && monitor == automatic)
+                        tray.ShowBalloonTip(3500, "Öneri güncel değil", "Sohbetin son durumu değişti veya şu anda okunamıyor.", ToolTipIcon.Info);
+                    return;
+                }
+                string path = ConfiguredAssembly();
+                if (path == null) { Notify("Outlook asistanının dosyasını yeniden seç."); return; }
+                ShowDraft(chat.Title, chat.Transcript, path, suggestedReply);
+                ClearSuggestion();
+            }
+            finally { busy = false; }
         }
 
         private string ChooseAssembly()
@@ -129,16 +231,17 @@ namespace SkypeAssistant
                 settings.OutlookAssembly = picker.FileName;
                 try { settings.Save(); }
                 catch (ConfigurationErrorsException) { Notify("Dosya yolu bu oturum için seçildi. Ayar kaydedilemedi."); }
+                RestartAutomatic();
                 return picker.FileName;
             }
         }
 
-        private string ResolveAssembly()
+        private string ConfiguredAssembly()
         {
             string path = settings.OutlookAssembly;
             if (!String.IsNullOrEmpty(path) && File.Exists(path)) return path;
             path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Ask.ai.dll");
-            return File.Exists(path) ? path : ChooseAssembly();
+            return File.Exists(path) ? path : null;
         }
 
         private void EditDisplayName()
@@ -164,6 +267,7 @@ namespace SkypeAssistant
                 settings.SkypeDisplayName = selfDisplayName;
                 try { settings.Save(); }
                 catch (ConfigurationErrorsException) { Notify("Görünen ad bu oturum için seçildi. Ayar kaydedilemedi."); }
+                RestartAutomatic();
             }
         }
 
@@ -178,18 +282,23 @@ namespace SkypeAssistant
                 Func<ChatSnapshot> read = SkypeCapture.Bind(target, selfDisplayName);
                 var chat = await Task.Run(read);
                 if (stopping) return;
-                string path = ResolveAssembly();
+                string path = ConfiguredAssembly() ?? ChooseAssembly();
                 if (path == null || stopping) return;
-                if (preview != null) preview.Close();
-                preview = new DraftForm(chat.Title, (previous, revision, token) =>
-                    ReplyService.GenerateAsync(path, chat.Transcript, previous, revision, token)) { Icon = appIcon };
-                preview.FormClosed += delegate { preview = null; };
-                preview.Show();
-                preview.Activate();
+                ShowDraft(chat.Title, chat.Transcript, path, null);
             }
             catch (InvalidOperationException ex) { if (!stopping) Notify(ex.Message); }
             catch (Exception) { if (!stopping) Notify("İşlem tamamlanamadı. Skype sohbetini ve Outlook asistanı ayarlarını kontrol et."); }
             finally { busy = false; }
+        }
+
+        private void ShowDraft(string title, string transcript, string path, string preparedReply)
+        {
+            if (preview != null) preview.Close();
+            preview = new DraftForm(title, (previous, revision, token) =>
+                ReplyService.GenerateAsync(path, transcript, previous, revision, token), preparedReply) { Icon = appIcon };
+            preview.FormClosed += delegate { preview = null; };
+            preview.Show();
+            preview.Activate();
         }
 
         private static void Notify(string message)
@@ -202,6 +311,8 @@ namespace SkypeAssistant
             if (disposing && !stopping)
             {
                 stopping = true;
+                RestartAutomatic();
+                pollTimer.Dispose();
                 if (preview != null) preview.Close();
                 tray.Visible = false;
                 tray.Dispose();

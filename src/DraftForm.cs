@@ -17,7 +17,7 @@ namespace SkypeAssistant
         private readonly Label status = new Label { AutoSize = true, Dock = DockStyle.Fill };
         private CancellationTokenSource active;
 
-        internal DraftForm(string title, Func<string, string, CancellationToken, Task<string>> generate)
+        internal DraftForm(string title, Func<string, string, CancellationToken, Task<string>> generate, string preparedReply = null)
         {
             this.generate = generate;
             Text = "Skype Yanıt Asistanı";
@@ -50,7 +50,13 @@ namespace SkypeAssistant
             };
             instruction.TextChanged += delegate { UpdateButtons(); };
             revise.Click += async delegate { await GenerateAsync(instruction.Text.Trim()); };
-            Shown += async delegate { await GenerateAsync(String.Empty); };
+            if (String.IsNullOrEmpty(preparedReply))
+                Shown += async delegate { await GenerateAsync(String.Empty); };
+            else
+            {
+                draft.Text = preparedReply;
+                status.Text = "Otomatik yanıt önerisi hazır.";
+            }
             FormClosing += delegate { if (active != null) active.Cancel(); };
             UpdateButtons();
         }

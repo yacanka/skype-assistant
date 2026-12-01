@@ -30,6 +30,14 @@ namespace SkypeAssistant
 
         internal bool AddEarlier(string body, string author, bool? outgoing, string selfDisplayName)
         {
+            bool self;
+            return AddEarlier(body, author, outgoing, selfDisplayName, out self);
+        }
+
+        internal int Count { get { return latestFirst.Count; } }
+
+        internal bool AddEarlier(string body, string author, bool? outgoing, string selfDisplayName, out bool self)
+        {
             if (String.IsNullOrWhiteSpace(body))
                 throw new InvalidOperationException("Skype bir iletinin tam metnini sunmadı.");
 
@@ -44,7 +52,7 @@ namespace SkypeAssistant
                     author.Length == 0 || (!nameMatches && author != peer))
                     throw UnknownAuthor();
             }
-            bool self = outgoing ?? nameMatches;
+            self = outgoing ?? nameMatches;
             if (!self && author.Length == 0 && !String.IsNullOrWhiteSpace(peer))
                 author = peer;
             if (!self && author.Length == 0)

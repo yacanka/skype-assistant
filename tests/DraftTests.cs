@@ -45,6 +45,27 @@ internal static class DraftTests
             Require(result.Text == "Kısa taslak", "Revision was not selected");
             form.Close();
         }
+        int automaticRequests = 0;
+        using (var form = new DraftForm("Otomatik sohbet", (draft, edit, token) =>
+        {
+            automaticRequests++;
+            Require(draft == "Hazır öneri" && edit == "Kısalt", "Automatic revision lost its draft");
+            return Task.FromResult("Kısa öneri");
+        }, "Hazır öneri"))
+        {
+            form.ShowInTaskbar = false;
+            form.Opacity = 0;
+            form.Show();
+            Application.DoEvents();
+            var copy = (Button)form.Controls.Find("copy", true).Single();
+            var result = (TextBox)form.Controls.Find("draft", true).Single();
+            Require(automaticRequests == 0 && copy.Enabled && result.Text == "Hazır öneri", "Opening a prepared reply must reuse it");
+            form.Controls.Find("instruction", true).Single().Text = "Kısalt";
+            ((Button)form.Controls.Find("revise", true).Single()).PerformClick();
+            PumpUntil(() => result.Text == "Kısa öneri");
+            Require(automaticRequests == 1, "A revision should make one request");
+            form.Close();
+        }
         var late = new TaskCompletionSource<string>();
         using (var form = new DraftForm("İptal", (draft, edit, token) =>
         {

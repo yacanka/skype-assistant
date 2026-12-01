@@ -100,13 +100,15 @@ namespace SkypeAssistant
                     var pane = new StackPanel();
                     pane.Children.Add(Label("Contacts", "CONTACT-SENTINEL"));
                     active = History("Deniz", "Merhaba");
+                    active.Height = 125;
+                    VirtualizingStackPanel.SetIsVirtualizing(active, false);
                     active.Items.Add(Message("ChatListViewItem", "Ece", "Yanıt\nİkinci satır"));
                     pane.Children.Add(active);
                     other = History("Başka", "OTHER-TAB-SENTINEL");
                     other.Visibility = Visibility.Collapsed;
                     pane.Children.Add(other);
                     pane.Children.Add(new TextBox { Text = "DRAFT-SENTINEL" });
-                    window = new Window { Content = pane, Title = "Capture fixture", Width = 360, Height = 200,
+                    window = new Window { Content = pane, Title = "Capture fixture", Width = 360, Height = 340,
                         ShowActivated = false, ShowInTaskbar = false, WindowStyle = WindowStyle.ToolWindow };
                     window.Show();
                     window.UpdateLayout();
@@ -128,6 +130,35 @@ namespace SkypeAssistant
                 AutomationElement history = SkypeHistory.Locate(root, root.Current.ProcessId);
                 string text = SkypeHistory.Read(history, "Ece", "Deniz");
                 Check(text == "Karşı taraf (Deniz): Merhaba\r\nBen (Ece): Yanıt\nİkinci satır", "History scope, message order or role: " + text);
+                WatchReading watched = SkypeHistory.ReadForWatch(history, "Ece", "Deniz", "fixture", "Deniz");
+                Check(watched.Transcript == text && watched.Messages.Length == 2 &&
+                    !watched.Messages[0].Outgoing && watched.Messages[1].Outgoing &&
+                    watched.Messages[1].Text == "Yanıt\nİkinci satır", "Observed order, attribution or message body");
+                WatchReading repeated = SkypeHistory.ReadForWatch(history, "Ece", "Deniz", "fixture", "Deniz");
+                Check(watched.Messages[0].Id == repeated.Messages[0].Id && watched.Messages[1].Id == repeated.Messages[1].Id,
+                    "Row identity changed between observations");
+                dispatcher.Invoke(new Action(delegate
+                {
+                    var content = (StackPanel)((ListBoxItem)active.Items[1]).Content;
+                    ((TextBlock)content.Children[1]).Text = "Değişti";
+                    window.UpdateLayout();
+                }));
+                Check(!SkypeHistory.StillLatest(history, "Ece", "Deniz", watched.Messages[1], false), "Tail edited in place during observation");
+                dispatcher.Invoke(new Action(delegate
+                {
+                    var content = (StackPanel)((ListBoxItem)active.Items[1]).Content;
+                    ((TextBlock)content.Children[1]).Text = "Yanıt\nİkinci satır";
+                    window.UpdateLayout();
+                }));
+                var unknown = root.FindFirst(TreeScope.Descendants, new PropertyCondition(AutomationElement.AutomationIdProperty, "Contacts"));
+                Reject(delegate { SkypeHistory.ReadForWatch(unknown, "Ece", "Deniz", "fixture", "Deniz"); }, "öğe türü");
+                dispatcher.Invoke(new Action(delegate { window.WindowState = WindowState.Minimized; window.UpdateLayout(); }));
+                WatchReading minimized = SkypeHistory.ReadForWatch(history, "Ece", "Deniz", "fixture", "Deniz", true);
+                Check(minimized == WatchReading.RetryObservation || (minimized.Transcript == text &&
+                    minimized.Messages.Length == 2 && minimized.Messages[1].Id == watched.Messages[1].Id),
+                    "Minimized view must remain anchored or pause");
+                dispatcher.Invoke(new Action(delegate { window.WindowState = WindowState.Normal; window.UpdateLayout(); }));
+                Console.WriteLine("Minimized WPF provider: " + (minimized == WatchReading.RetryObservation ? "paused" : "same confirmed rows"));
                 Reject(delegate { SkypeHistory.Read(history, null, "Deniz"); }, "gönderenini");
                 dispatcher.Invoke(new Action(delegate { other.Visibility = Visibility.Visible; window.UpdateLayout(); }));
                 Reject(delegate { SkypeHistory.Locate(root, root.Current.ProcessId); }, "birden fazla");
@@ -138,7 +169,23 @@ namespace SkypeAssistant
                     window.UpdateLayout();
                 }));
                 Reject(delegate { SkypeHistory.Read(history, "Ece", "Deniz"); }, "öğe türü");
-                Console.WriteLine("Windows UI Automation history, role, composer isolation, hidden tab, ambiguous histories and unsupported row passed.");
+                Reject(delegate { SkypeHistory.ReadForWatch(history, "Ece", "Deniz", "fixture", "Deniz"); }, "öğe türü");
+                dispatcher.Invoke(new Action(delegate { active.Items.Clear(); window.UpdateLayout(); }));
+                watched = SkypeHistory.ReadForWatch(history, "Ece", "Deniz", "fixture", "Deniz");
+                Check(watched.Transcript == "" && watched.Messages.Length == 0, "Confirmed empty conversation");
+                Reject(delegate { SkypeHistory.Read(history, "Ece", "Deniz"); }, "bulunamadı");
+                dispatcher.Invoke(new Action(delegate
+                {
+                    for (int n = 0; n < 24; ++n)
+                        active.Items.Add(Message("TextItemReceived", "Deniz", "Aynı"));
+                    window.UpdateLayout();
+                }));
+                Reject(delegate { SkypeHistory.ReadForWatch(history, "Ece", "Deniz", "fixture", "Deniz"); }, "en alta");
+                dispatcher.Invoke(new Action(delegate { active.ScrollIntoView(active.Items[23]); window.UpdateLayout(); }));
+                watched = SkypeHistory.ReadForWatch(history, "Ece", "Deniz", "fixture", "Deniz");
+                Check(watched.Messages.Length == 20 && watched.Messages[18].Id != watched.Messages[19].Id,
+                    "Newest 20 repeated messages must have distinct identities");
+                Console.WriteLine("UI Automation history, direction, stable IDs, empty/unsupported histories, scroll position and 20-row limit passed.");
             }
             finally
             {
