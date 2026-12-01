@@ -90,6 +90,7 @@ namespace SkypeAssistant
         private readonly ShortcutWindow shortcut = new ShortcutWindow();
         private readonly ContextMenuStrip menu = new ContextMenuStrip();
         private readonly NotifyIcon tray;
+        private readonly Icon appIcon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
         private readonly AssistantSettings settings = new AssistantSettings();
         private string selfDisplayName;
         private bool busy;
@@ -105,7 +106,7 @@ namespace SkypeAssistant
             menu.Items.Add("Çıkış", null, delegate { ExitThread(); });
             tray = new NotifyIcon
             {
-                Icon = SystemIcons.Application,
+                Icon = appIcon,
                 Text = "Skype Yanıt Asistanı · Ctrl+Alt+F8",
                 ContextMenuStrip = menu,
                 Visible = true
@@ -145,6 +146,7 @@ namespace SkypeAssistant
             using (var dialog = new Form
             {
                 Text = "Skype görünen adım",
+                Icon = appIcon,
                 FormBorderStyle = FormBorderStyle.FixedDialog,
                 StartPosition = FormStartPosition.CenterScreen,
                 MaximizeBox = false, MinimizeBox = false, ClientSize = new Size(395, 115)
@@ -180,7 +182,7 @@ namespace SkypeAssistant
                 if (path == null || stopping) return;
                 if (preview != null) preview.Close();
                 preview = new DraftForm(chat.Title, (previous, revision, token) =>
-                    ReplyService.GenerateAsync(path, chat.Transcript, previous, revision, token));
+                    ReplyService.GenerateAsync(path, chat.Transcript, previous, revision, token)) { Icon = appIcon };
                 preview.FormClosed += delegate { preview = null; };
                 preview.Show();
                 preview.Activate();
@@ -203,6 +205,7 @@ namespace SkypeAssistant
                 if (preview != null) preview.Close();
                 tray.Visible = false;
                 tray.Dispose();
+                appIcon.Dispose();
                 menu.Dispose();
                 shortcut.Dispose();
             }
