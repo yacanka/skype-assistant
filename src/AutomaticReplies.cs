@@ -7,6 +7,7 @@ namespace SkypeAssistant
     internal sealed class AutomaticReplies : IDisposable
     {
         private readonly Func<Task<WatchReading>> read;
+        private readonly Func<WatchReading, Task<WatchReading>> verify;
         private readonly Func<WatchReading, CancellationToken, Task<string>> generate;
         private readonly Action<WatchReading, string> ready;
         private readonly Action clear;
@@ -20,25 +21,38 @@ namespace SkypeAssistant
 
         internal AutomaticReplies(Func<Task<WatchReading>> read,
             Func<WatchReading, CancellationToken, Task<string>> generate,
-            Action<WatchReading, string> ready, Action clear, Action<string> problem)
+            Action<WatchReading, string> ready, Action clear, Action<string> problem,
+            Func<WatchReading, Task<WatchReading>> verify)
         {
             this.read = read;
             this.generate = generate;
             this.ready = ready;
             this.clear = clear;
             this.problem = problem;
+            this.verify = verify;
         }
 
         internal Task PollAsync()
         {
-            return ScanAsync(null);
+            return ScanAsync();
         }
 
         internal async Task<bool> ConfirmReadyAsync(WatchReading expected)
         {
             if (!IsReady(expected)) return false;
-            await ScanAsync(expected);
-            return IsReady(expected);
+            await scan.WaitAsync();
+            try
+            {
+                if (!IsReady(expected)) return false;
+                WatchReading current;
+                try { current = await verify(expected); }
+                catch (Exception) { current = null; }
+                if (!IsReady(expected)) return false;
+                if (SameSnapshot(expected, current)) return true;
+                Invalidate();
+                return false;
+            }
+            finally { scan.Release(); }
         }
 
         private bool IsReady(WatchReading expected)
@@ -46,19 +60,22 @@ namespace SkypeAssistant
             return !disposed && published && Object.ReferenceEquals(target, expected);
         }
 
-        private async Task ScanAsync(WatchReading expected)
+        private async Task ScanAsync()
         {
-            if (disposed) return;
-            if (expected != null) await scan.WaitAsync();
-            else if (!scan.Wait(0)) return;
+            if (disposed || !scan.Wait(0)) return;
             try
             {
-                if (expected != null && !IsReady(expected)) return;
                 bool finishedBeforeRead = active != null && active.Work.IsCompleted;
                 WatchReading current;
                 try { current = await read(); }
                 catch (Exception) { current = null; }
                 if (disposed) return;
+                if (Object.ReferenceEquals(current, WatchReading.InactiveConversation))
+                {
+                    incoming.Reset();
+                    if (!published) Invalidate();
+                    return;
+                }
                 if (Object.ReferenceEquals(current, WatchReading.RetryObservation))
                 {
                     if (published) Invalidate();
@@ -150,6 +167,7 @@ namespace SkypeAssistant
                     Reply = await generate(chat, stop.Token).ConfigureAwait(false);
                     if (String.IsNullOrWhiteSpace(Reply)) Error = "AI servisi boş yanıt döndürdü.";
                 }
+                catch (OperationCanceledException) { Obsolete = true; }
                 catch (InvalidOperationException ex) { Error = ex.Message; }
                 catch (Exception) { Error = "Otomatik yanıt hazırlanamadı. Outlook asistanı ayarlarını kontrol et."; }
             }

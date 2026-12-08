@@ -2,7 +2,7 @@ using System;
 using System.Configuration;
 using System.Drawing;
 using System.IO;
-using System.Runtime.InteropServices;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 
@@ -17,7 +17,13 @@ namespace SkypeAssistant
             Application.SetCompatibleTextRenderingDefault(false);
             try
             {
-                using (var assistant = new AssistantContext()) Application.Run(assistant);
+                bool firstInstance;
+                using (var instance = new Mutex(false, @"Local\SkypeReplyAssistant", out firstInstance))
+                {
+                    if (!firstInstance)
+                        throw new InvalidOperationException("Skype Yanıt Asistanı zaten açık. Bildirim alanındaki simgesini kullan.");
+                    using (var assistant = new AssistantContext()) Application.Run(assistant);
+                }
             }
             catch (InvalidOperationException ex)
             {
@@ -48,47 +54,18 @@ namespace SkypeAssistant
             get { return (string)this["SkypeDisplayName"]; }
             set { this["SkypeDisplayName"] = value; }
         }
-    }
-
-    internal sealed class ShortcutWindow : Form
-    {
-        private const int ShortcutId = 1;
-        private const int HotkeyMessage = 0x0312;
-        private IntPtr registeredWindow;
-        internal event EventHandler Triggered;
-
-        [DllImport("user32.dll")]
-        private static extern bool RegisterHotKey(IntPtr window, int id, uint modifiers, uint key);
-
-        [DllImport("user32.dll")]
-        private static extern bool UnregisterHotKey(IntPtr window, int id);
-
-        internal ShortcutWindow()
+        [UserScopedSetting, DefaultSettingValue("0")]
+        public int Hotkey
         {
-            const uint controlAltNoRepeat = 0x4003;
-            if (!RegisterHotKey(Handle, ShortcutId, controlAltNoRepeat, (uint)Keys.F8))
-            {
-                Dispose();
-                throw new InvalidOperationException("Ctrl+Alt+F8 kullanılıyor. Asistanın zaten açık olup olmadığını bildirim alanından kontrol et.");
-            }
-            registeredWindow = Handle;
+            get { return (int)this["Hotkey"]; }
+            set { this["Hotkey"] = value; }
         }
 
-        protected override void WndProc(ref Message message)
+        [UserScopedSetting, DefaultSettingValue("MatchConversation")]
+        public ReplyTone Tone
         {
-            if (message.Msg == HotkeyMessage && message.WParam.ToInt32() == ShortcutId && Triggered != null)
-                Triggered(this, EventArgs.Empty);
-            base.WndProc(ref message);
-        }
-
-        protected override void OnHandleDestroyed(EventArgs args)
-        {
-            if (registeredWindow != IntPtr.Zero)
-            {
-                UnregisterHotKey(registeredWindow, ShortcutId);
-                registeredWindow = IntPtr.Zero;
-            }
-            base.OnHandleDestroyed(args);
+            get { return (ReplyTone)this["Tone"]; }
+            set { this["Tone"] = value; }
         }
     }
 
@@ -99,51 +76,49 @@ namespace SkypeAssistant
         private readonly NotifyIcon tray;
         private readonly Icon appIcon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
         private readonly AssistantSettings settings = new AssistantSettings();
-        private readonly Timer pollTimer = new Timer { Interval = 2000 };
-        private readonly ToolStripMenuItem automaticMode = new ToolStripMenuItem("Otomatik yanıt önerileri") { CheckOnClick = true };
+        private readonly System.Windows.Forms.Timer pollTimer = new System.Windows.Forms.Timer { Interval = 2000 };
         private readonly ToolStripMenuItem openSuggestion = new ToolStripMenuItem("Son otomatik öneriyi aç") { Enabled = false };
         private AutomaticReplies automatic;
         private WatchReading suggestedChat;
         private string suggestedReply;
-        private string selfDisplayName;
+        private string selfDisplayName = String.Empty;
+        private string outlookAssembly = String.Empty;
+        private ReplyTone tone;
+        private bool automaticSuggestions = true;
         private bool busy;
         private bool stopping;
         private DraftForm preview;
 
         internal AssistantContext()
         {
+            Keys requestedShortcut = ShortcutWindow.Default;
             try
             {
                 selfDisplayName = settings.SkypeDisplayName;
-                automaticMode.Checked = settings.AutomaticSuggestions;
+                outlookAssembly = settings.OutlookAssembly;
+                automaticSuggestions = settings.AutomaticSuggestions;
+                if (Enum.IsDefined(typeof(ReplyTone), settings.Tone)) tone = settings.Tone;
+                if (ShortcutWindow.IsSupported((Keys)settings.Hotkey)) requestedShortcut = (Keys)settings.Hotkey;
             }
-            catch (ConfigurationErrorsException) { selfDisplayName = String.Empty; }
-            menu.Items.Add(automaticMode);
+            catch (ConfigurationErrorsException) { }
+            bool registered = shortcut.TrySet(requestedShortcut);
+            if (!registered && requestedShortcut != ShortcutWindow.Default)
+                shortcut.TrySet(ShortcutWindow.Default);
+
             menu.Items.Add(openSuggestion);
             menu.Items.Add(new ToolStripSeparator());
-            menu.Items.Add("Outlook asistanını seç…", null, delegate { if (!busy) ChooseAssembly(); });
-            menu.Items.Add("Skype görünen adım…", null, delegate { if (!busy) EditDisplayName(); });
+            menu.Items.Add("Tercihler…", null, delegate { OpenPreferences(); });
             menu.Items.Add("Çıkış", null, delegate { ExitThread(); });
             tray = new NotifyIcon
             {
                 Icon = appIcon,
-                Text = "Skype Yanıt Asistanı · Ctrl+Alt+F8",
+                Text = TrayText(),
                 ContextMenuStrip = menu,
                 Visible = true
             };
-            tray.DoubleClick += delegate { if (!busy) ChooseAssembly(); };
+            tray.DoubleClick += delegate { OpenPreferences(); };
             tray.BalloonTipClicked += delegate { OpenSuggestion(); };
             openSuggestion.Click += delegate { OpenSuggestion(); };
-            automaticMode.CheckedChanged += delegate
-            {
-                RestartAutomatic();
-                try
-                {
-                    settings.AutomaticSuggestions = automaticMode.Checked;
-                    settings.Save();
-                }
-                catch (ConfigurationErrorsException) { Notify("Otomatik öneri tercihi bu oturumda uygulandı. Ayar kaydedilemedi."); }
-            };
             pollTimer.Tick += async delegate
             {
                 var monitor = automatic;
@@ -151,9 +126,13 @@ namespace SkypeAssistant
             };
             shortcut.Triggered += OnShortcut;
             RestartAutomatic();
-            string startMessage = automaticMode.Checked
-                ? "Otomatik yanıt önerileri açık. Tercihini bu simgenin menüsünden değiştirebilirsin."
-                : "Skype sohbetini açıp Ctrl+Alt+F8 tuşlarına bas.";
+            string startMessage = automaticSuggestions
+                ? "Otomatik öneriler yalnızca aktif Skype sohbetinde çalışır."
+                : "Skype sohbetini açıp " + ShortcutWindow.Label(shortcut.Current) + " tuşlarına bas.";
+            if (!registered)
+                startMessage = shortcut.Current == Keys.None
+                    ? "Kısayol kullanılamıyor. Tercihler'den başka bir kısayol seç."
+                    : ShortcutWindow.Label(requestedShortcut) + " kullanılamıyor. " + ShortcutWindow.Label(shortcut.Current) + " etkin.";
             tray.ShowBalloonTip(4000, "Skype Yanıt Asistanı", startMessage, ToolTipIcon.Info);
         }
 
@@ -163,19 +142,20 @@ namespace SkypeAssistant
             if (automatic != null) automatic.Dispose();
             automatic = null;
             ClearSuggestion();
-            if (stopping || !automaticMode.Checked) return;
+            if (stopping || !automaticSuggestions) return;
 
-            IntPtr watchedWindow = IntPtr.Zero;
-            string confirmedKey = null;
             string displayName = selfDisplayName;
+            ReplyTone requestTone = tone;
             automatic = new AutomaticReplies(
-                () => Task.Run(() => SkypeCapture.Observe(ref watchedWindow, displayName, ref confirmedKey)),
+                () => Task.Run(() => SkypeCapture.Observe(displayName)),
                 (chat, token) =>
                 {
+                    if (SkypeCapture.ForegroundWindow() != chat.Window)
+                        return Task.FromCanceled<string>(new CancellationToken(true));
                     string path = ConfiguredAssembly();
                     if (path == null)
-                        throw new InvalidOperationException("Bildirim alanındaki menüden “Outlook asistanını seç…” ile Ask.ai.dll dosyasını seç.");
-                    return ReplyService.GenerateAsync(path, chat.Transcript, null, null, token);
+                        throw new InvalidOperationException("Tercihler'den Outlook asistanının Ask.ai.dll dosyasını seç.");
+                    return ReplyService.GenerateAsync(path, chat.Transcript, null, null, token, requestTone);
                 },
                 (chat, reply) =>
                 {
@@ -185,7 +165,8 @@ namespace SkypeAssistant
                     tray.ShowBalloonTip(5000, "Otomatik yanıt önerisi hazır", "Son öneriyi görüntülemek için tıkla.", ToolTipIcon.Info);
                 },
                 ClearSuggestion,
-                message => tray.ShowBalloonTip(5000, "Otomatik öneri hazırlanamadı", message, ToolTipIcon.Warning));
+                message => tray.ShowBalloonTip(5000, "Otomatik öneri hazırlanamadı", message, ToolTipIcon.Warning),
+                expected => Task.Run(() => SkypeCapture.VerifySuggestion(expected, displayName)));
             pollTimer.Start();
         }
 
@@ -220,55 +201,63 @@ namespace SkypeAssistant
 
         private string ChooseAssembly()
         {
-            using (var picker = new OpenFileDialog
-            {
-                Title = "Kurumunun Outlook asistanı klasöründeki Ask.ai.dll dosyasını seç",
-                Filter = "Outlook asistanı (Ask.ai.dll)|Ask.ai.dll",
-                RestoreDirectory = true
-            })
-            {
-                if (picker.ShowDialog() != DialogResult.OK) return null;
-                settings.OutlookAssembly = picker.FileName;
-                try { settings.Save(); }
-                catch (ConfigurationErrorsException) { Notify("Dosya yolu bu oturum için seçildi. Ayar kaydedilemedi."); }
-                RestartAutomatic();
-                return picker.FileName;
-            }
+            string path = PreferencesForm.PickAssembly(null);
+            if (path == null) return null;
+            outlookAssembly = path;
+            SaveSettings();
+            RestartAutomatic();
+            return path;
         }
 
         private string ConfiguredAssembly()
         {
-            string path = settings.OutlookAssembly;
+            string path = outlookAssembly;
             if (!String.IsNullOrEmpty(path) && File.Exists(path)) return path;
             path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Ask.ai.dll");
             return File.Exists(path) ? path : null;
         }
 
-        private void EditDisplayName()
+        private void OpenPreferences()
         {
-            using (var dialog = new Form
+            if (busy || stopping) return;
+            busy = true;
+            try
             {
-                Text = "Skype görünen adım",
-                Icon = appIcon,
-                FormBorderStyle = FormBorderStyle.FixedDialog,
-                StartPosition = FormStartPosition.CenterScreen,
-                MaximizeBox = false, MinimizeBox = false, ClientSize = new Size(395, 115)
-            })
-            {
-                var label = new Label { Text = "Skype mesajlarında görünen kendi adın", AutoSize = true, Location = new Point(12, 12) };
-                var name = new TextBox { Text = selfDisplayName, MaxLength = 180, Bounds = new Rectangle(12, 37, 370, 25) };
-                var save = new Button { Text = "Kaydet", DialogResult = DialogResult.OK, Location = new Point(226, 75) };
-                var cancel = new Button { Text = "İptal", DialogResult = DialogResult.Cancel, Location = new Point(307, 75) };
-                dialog.Controls.AddRange(new Control[] { label, name, save, cancel });
-                dialog.AcceptButton = save;
-                dialog.CancelButton = cancel;
-                if (dialog.ShowDialog() != DialogResult.OK) return;
-                selfDisplayName = name.Text.Trim();
-                settings.SkypeDisplayName = selfDisplayName;
-                try { settings.Save(); }
-                catch (ConfigurationErrorsException) { Notify("Görünen ad bu oturum için seçildi. Ayar kaydedilemedi."); }
-                RestartAutomatic();
+                using (var dialog = new PreferencesForm(selfDisplayName, outlookAssembly, automaticSuggestions,
+                    shortcut.Current, tone, shortcut.TrySet) { Icon = appIcon })
+                {
+                    if (dialog.ShowDialog() != DialogResult.OK) return;
+                    bool restart = selfDisplayName != dialog.DisplayName || outlookAssembly != dialog.AssemblyPath ||
+                        automaticSuggestions != dialog.AutomaticSuggestions || tone != dialog.Tone;
+                    selfDisplayName = dialog.DisplayName;
+                    outlookAssembly = dialog.AssemblyPath;
+                    automaticSuggestions = dialog.AutomaticSuggestions;
+                    tone = dialog.Tone;
+                    tray.Text = TrayText();
+                    if (restart) RestartAutomatic();
+                    SaveSettings();
+                }
             }
+            finally { busy = false; }
+        }
+
+        private string TrayText()
+        {
+            return "Skype Yanıt Asistanı · " + ShortcutWindow.Label(shortcut.Current);
+        }
+
+        private void SaveSettings()
+        {
+            try
+            {
+                settings.SkypeDisplayName = selfDisplayName;
+                settings.OutlookAssembly = outlookAssembly;
+                settings.AutomaticSuggestions = automaticSuggestions;
+                settings.Tone = tone;
+                if (shortcut.Current != Keys.None) settings.Hotkey = (int)shortcut.Current;
+                settings.Save();
+            }
+            catch (ConfigurationErrorsException) { Notify("Tercihler bu oturumda uygulandı. Ayarlar kaydedilemedi."); }
         }
 
         private async void OnShortcut(object sender, EventArgs args)
@@ -295,7 +284,7 @@ namespace SkypeAssistant
         {
             if (preview != null) preview.Close();
             preview = new DraftForm(title, (previous, revision, token) =>
-                ReplyService.GenerateAsync(path, transcript, previous, revision, token), preparedReply) { Icon = appIcon };
+                ReplyService.GenerateAsync(path, transcript, previous, revision, token, tone), preparedReply) { Icon = appIcon };
             preview.FormClosed += delegate { preview = null; };
             preview.Show();
             preview.Activate();

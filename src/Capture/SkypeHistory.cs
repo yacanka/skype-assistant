@@ -42,14 +42,15 @@ namespace SkypeAssistant
             return ReadTail(history, selfDisplayName, peer, null, false);
         }
 
-        internal static WatchReading ReadForWatch(AutomationElement history, string selfDisplayName, string peer, string key, string title, bool minimized = false)
+        internal static WatchReading ReadForWatch(AutomationElement history, string selfDisplayName, string peer, string key,
+            string title, bool minimized = false, IntPtr window = default(IntPtr))
         {
             var messages = new List<WatchMessage>();
             string text = ReadTail(history, selfDisplayName, peer, messages, minimized);
             if (text == null || !StillLatest(history, selfDisplayName, peer, messages.FirstOrDefault(), minimized))
                 return WatchReading.RetryObservation;
             messages.Reverse();
-            return new WatchReading(key, title, text, messages.ToArray());
+            return new WatchReading(key, title, text, messages.ToArray(), window);
         }
 
         internal static bool StillLatest(AutomationElement history, string selfDisplayName, string peer, WatchMessage expected, bool minimized)

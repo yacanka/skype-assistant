@@ -52,85 +52,47 @@ namespace SkypeAssistant
             return GetForegroundWindow();
         }
 
-        internal static WatchReading Observe(ref IntPtr watchedWindow, string selfDisplayName, ref string confirmedKey)
+        internal static WatchReading Observe(string selfDisplayName)
+        {
+            IntPtr window = ForegroundWindow();
+            return IsConversationWindow(window)
+                ? ObserveWindow(window, selfDisplayName, null)
+                : WatchReading.InactiveConversation;
+        }
+
+        internal static WatchReading VerifySuggestion(WatchReading expected, string selfDisplayName)
+        {
+            return ObserveWindow(expected.Window, selfDisplayName, expected.ConversationKey);
+        }
+
+        private static WatchReading ObserveWindow(IntPtr window, string selfDisplayName, string expectedKey)
         {
             try
             {
-                IntPtr foreground = ForegroundWindow();
-                bool selected = IsConversationWindow(foreground);
-                if (selected)
-                {
-                    if (watchedWindow != foreground)
-                        confirmedKey = null;
-                    watchedWindow = foreground;
-                }
-                else if (!IsConversationWindow(watchedWindow))
-                {
-                    watchedWindow = IntPtr.Zero;
-                    confirmedKey = null;
-                }
-
-                bool discover = watchedWindow == IntPtr.Zero;
-                IntPtr target = discover ? SingleOpenConversation() : watchedWindow;
-                if (target == IntPtr.Zero || !IsWindowVisible(target))
+                if (!IsConversationWindow(window) || !CanObserve(window, expectedKey != null))
                     return null;
-                bool minimized = IsIconic(target);
-                string previousKey = confirmedKey;
-                if (minimized && (discover || previousKey == null))
-                    return null;
-                WatchReading reading = WithAccessibleWindow(delegate
+                return WithAccessibleWindow(delegate
                 {
-                    Source before = LocateObserved(target, discover, minimized);
-                    if (before == null)
-                        return WatchReading.RetryObservation;
-                    string key = before.Key(target);
-                    if (minimized && key != previousKey)
+                    bool requireForeground = expectedKey == null;
+                    Source before = Locate(window, requireForeground);
+                    string key = before.Key(window);
+                    if ((expectedKey != null && key != expectedKey) || !CanObserve(window, !requireForeground))
                         return null;
-                    WatchReading result;
-                    try
-                    {
-                        result = WithAccessibleWindow(delegate { return SkypeHistory.ReadForWatch(before.History,
-                            selfDisplayName, before.Peer, key, before.Title, minimized); });
-                    }
-                    catch (InvalidOperationException ex)
-                    {
-                        if (!minimized || ex.InnerException == null)
-                            throw;
-                        result = WatchReading.RetryObservation;
-                    }
-                    Source after = LocateObserved(target, discover, minimized);
-                    if (after == null)
-                        return WatchReading.RetryObservation;
-                    IntPtr current = ForegroundWindow();
-                    if (!before.Matches(after) || IsIconic(target) != minimized || !IsWindowVisible(target) ||
-                        (current != target && IsConversationWindow(current)) ||
-                        (discover && current != target && SingleOpenConversation() != target))
-                        return null;
-                    return result;
+                    WatchReading result = SkypeHistory.ReadForWatch(before.History, selfDisplayName, before.Peer,
+                        key, before.Title, window: window);
+                    Source after = Locate(window, requireForeground);
+                    return before.Matches(after) && CanObserve(window, !requireForeground) ? result : null;
                 });
-                if (reading != null && reading != WatchReading.RetryObservation)
-                {
-                    watchedWindow = target;
-                    confirmedKey = reading.ConversationKey;
-                }
-                return reading;
             }
             catch (InvalidOperationException) { return null; }
             catch (NotSupportedException) { return null; }
         }
 
-        private static Source LocateObserved(IntPtr target, bool discover, bool minimized)
+        private static bool CanObserve(IntPtr window, bool verifyingSuggestion)
         {
-            try
-            {
-                return WithAccessibleWindow(delegate { return Locate(target, false, discover, minimized); });
-            }
-            catch (InvalidOperationException)
-            {
-                if (minimized && IsIconic(target) && IsConversationWindow(target))
-                    return null;
-                throw;
-            }
+            IntPtr foreground = ForegroundWindow();
+            return IsWindowVisible(window) && !IsIconic(window) &&
+                (foreground == window || (verifyingSuggestion && !IsConversationWindow(foreground)));
         }
 
         private static bool IsConversationWindow(IntPtr hwnd)
@@ -179,20 +141,63 @@ namespace SkypeAssistant
             return Bind(expectedWindow, selfDisplayName)();
         }
 
-        internal static Func<ChatSnapshot> Bind(IntPtr expectedWindow, string selfDisplayName)
+        internal static string Diagnose(string selfDisplayName)
         {
-            Source bound = WithAccessibleWindow(delegate { return Locate(expectedWindow); });
+            string window = null;
+            try
+            {
+                ChatSnapshot chat = Bind(ForegroundWindow(), selfDisplayName, title => window = title)();
+                return "Skype sohbeti bulundu (" + chat.Title + "). Geçmiş okunabiliyor.";
+            }
+            catch (InvalidOperationException ex)
+            {
+                return window == null ? ex.Message : "Skype penceresi bulundu (" + window + "). " + ex.Message;
+            }
+            catch (NotSupportedException)
+            {
+                return "Skype sohbet geçmişi bu pencereden okunamadı.";
+            }
+        }
+
+        internal static Func<ChatSnapshot> Bind(IntPtr expectedWindow, string selfDisplayName, Action<string> foundWindow = null)
+        {
+            if (expectedWindow == IntPtr.Zero)
+                throw new InvalidOperationException("Kısayola, okumak istediğiniz Skype konuşması ön plandayken basın.");
+            if (ForegroundWindow() != expectedWindow)
+                throw Changed();
+
+            bool discover = !IsConversationWindow(expectedWindow);
+            IntPtr target = discover ? SingleOpenConversation() : expectedWindow;
+            if (target == IntPtr.Zero)
+                throw new InvalidOperationException("Açık tek bir Skype Kurumsal sohbeti belirlenemedi. İstediğiniz sohbeti öne getirip yeniden deneyin.");
+            if (foundWindow != null)
+            {
+                string title = Caption(target);
+                foundWindow(String.IsNullOrWhiteSpace(title) ? "Skype Kurumsal" : title);
+            }
+
+            Func<bool> stillSelected = delegate
+            {
+                return ForegroundWindow() == expectedWindow && (!discover || SingleOpenConversation() == target);
+            };
+            Func<Source> locate = delegate
+            {
+                if (!stillSelected())
+                    throw Changed();
+                return Locate(target, !discover, discover);
+            };
+            Source bound = WithAccessibleWindow(locate);
             bound.History = null;
             return delegate
             {
                 return WithAccessibleWindow(delegate
                 {
-                    Source before = Locate(expectedWindow);
+                    Source before = locate();
                     if (!bound.Matches(before))
                         throw Changed();
                     string text = SkypeHistory.Read(before.History, selfDisplayName, before.Peer);
-                    Source after = Locate(expectedWindow);
-                    if (!before.Matches(after) || ForegroundWindow() != expectedWindow)
+                    Source after = locate();
+                    if (!before.Matches(after) || !stillSelected())
                         throw Changed();
                     return new ChatSnapshot(before.Title, text);
                 });
@@ -220,7 +225,7 @@ namespace SkypeAssistant
             }
         }
 
-        private static Source Locate(IntPtr expected, bool requireForeground = true, bool singleTabOnly = false, bool minimized = false)
+        private static Source Locate(IntPtr expected, bool requireForeground, bool singleTabOnly = false)
         {
             if (expected == IntPtr.Zero || (requireForeground && ForegroundWindow() != expected))
                 throw new InvalidOperationException("Kısayola, okumak istediğiniz Skype konuşması ön plandayken basın.");
@@ -254,7 +259,7 @@ namespace SkypeAssistant
                 }, IntPtr.Zero);
                 if (frames.Count > 1)
                     throw AmbiguousTab();
-                AutomationElement tab = SelectedTab(root, singleTabOnly, minimized);
+                AutomationElement tab = SelectedTab(root, singleTabOnly);
                 if (frames.Count == 1)
                 {
                     frame = frames[0];
@@ -268,7 +273,7 @@ namespace SkypeAssistant
                 if (tab != null)
                 {
                     tabId = Identity(tab);
-                    string tabTitle = TabTitle(tab, minimized);
+                    string tabTitle = TabTitle(tab);
                     if (!CaptionMatchesTab(title, tabTitle))
                         throw AmbiguousTab();
                     title = tabTitle;
@@ -277,20 +282,20 @@ namespace SkypeAssistant
             if (String.IsNullOrWhiteSpace(title) || title == "Skype for Business" || title == "Skype Kurumsal")
                 throw AmbiguousTab();
             AutomationElement chat = frame == expected ? root : AutomationElement.FromHandle(frame);
-            AutomationElement history = SkypeHistory.Locate(chat, pid, minimized);
-            string peer = IdentifyPeer(chat, title, minimized);
+            AutomationElement history = SkypeHistory.Locate(chat, pid);
+            string peer = IdentifyPeer(chat, title);
             if (requireForeground && ForegroundWindow() != expected)
                 throw AmbiguousTab();
             return new Source { Pid = pid, Frame = frame, History = history, Title = title, Peer = peer, TabId = tabId, HistoryId = Identity(history) };
         }
 
-        private static string IdentifyPeer(AutomationElement chat, string title, bool minimized)
+        private static string IdentifyPeer(AutomationElement chat, string title)
         {
             var names = new HashSet<string>(StringComparer.Ordinal);
             foreach (AutomationElement label in chat.FindAll(TreeScope.Descendants, Marker("DisplayNameLabelID", "PrimaryContextualContactName")))
             {
                 string name = label.Current.Name;
-                if ((minimized || !label.Current.IsOffscreen) && !String.IsNullOrWhiteSpace(name))
+                if (!label.Current.IsOffscreen && !String.IsNullOrWhiteSpace(name))
                     names.Add(name.Trim());
             }
             if (names.Count != 1)
@@ -299,7 +304,7 @@ namespace SkypeAssistant
             return CaptionMatchesTab(title, peer) ? peer : null;
         }
 
-        private static AutomationElement SelectedTab(AutomationElement host, bool singleTabOnly, bool minimized)
+        private static AutomationElement SelectedTab(AutomationElement host, bool singleTabOnly)
         {
             AutomationElement selected = null;
             bool foundSelectionPattern = false;
@@ -308,7 +313,7 @@ namespace SkypeAssistant
                 throw AmbiguousTab();
             foreach (AutomationElement tab in tabs)
             {
-                if (!minimized && tab.Current.IsOffscreen)
+                if (tab.Current.IsOffscreen)
                     continue;
                 object raw;
                 if (!tab.TryGetCurrentPattern(SelectionItemPattern.Pattern, out raw))
@@ -326,10 +331,10 @@ namespace SkypeAssistant
             return selected;
         }
 
-        private static string TabTitle(AutomationElement tab, bool minimized)
+        private static string TabTitle(AutomationElement tab)
         {
             foreach (AutomationElement label in tab.FindAll(TreeScope.Descendants, Marker("ExpandedViewTitleLabel", "CollapsedViewTitleLabel")))
-                if ((minimized || !label.Current.IsOffscreen) && !String.IsNullOrWhiteSpace(label.Current.Name))
+                if (!label.Current.IsOffscreen && !String.IsNullOrWhiteSpace(label.Current.Name))
                     return label.Current.Name.Trim();
             string title = tab.Current.Name;
             if (String.IsNullOrWhiteSpace(title))

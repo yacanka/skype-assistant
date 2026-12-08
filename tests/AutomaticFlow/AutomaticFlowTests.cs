@@ -44,7 +44,7 @@ namespace SkypeAssistant
                         return Result.Task;
                     },
                     (chat, reply) => Published.Add(chat.ConversationKey + "/" + reply),
-                    () => Clears++, Errors.Add);
+                    () => Clears++, Errors.Add, expected => { Reads++; return Reading; });
             }
 
             internal Task Poll(WatchReading reading)
@@ -199,8 +199,13 @@ namespace SkypeAssistant
                 int before = f.Reads;
                 Check(await f.Monitor.ConfirmReadyAsync(expected) && f.Reads == before + 1, "A stable tray draft is verified with a new read");
                 Check(!await f.Monitor.ConfirmReadyAsync(Chat("A", "1", "2")), "A matching snapshot owned by another request cannot open this draft");
+                await f.Poll(WatchReading.InactiveConversation);
+                Check(f.Clears == 0, "Leaving Skype keeps the already published draft available for explicit verification");
+                await f.Poll(Chat("A", "1", "2"));
                 f.Reading = Task.FromResult(Chat("A", "1", "2", "3"));
-                Check(!await f.Monitor.ConfirmReadyAsync(expected) && f.Clears == 1 && f.Requests.Count == 2, "A newer incoming message replaces the clicked draft");
+                Check(!await f.Monitor.ConfirmReadyAsync(expected) && f.Clears == 1 && f.Requests.Count == 1, "Clicking a stale draft invalidates it without generating another draft");
+                await f.Poll(Chat("A", "1", "2", "3"));
+                Check(f.Requests.Count == 2, "An active scan handles the incoming message");
                 f.Result.SetResult("replacement");
                 await f.Poll(Chat("A", "1", "2", "3"));
                 Check(!await f.Monitor.ConfirmReadyAsync(expected), "A click for the previous draft cannot open its replacement");
@@ -234,6 +239,22 @@ namespace SkypeAssistant
             }
         }
 
+        private static async Task LeaveActiveChat()
+        {
+            using (var f = new Fixture())
+            {
+                await f.StartRequest();
+                await f.Poll(WatchReading.InactiveConversation);
+                Check(f.Token.IsCancellationRequested, "Leaving Skype cancels the pending request");
+                f.Result.SetResult("old draft");
+                await f.Poll(WatchReading.InactiveConversation);
+                await f.Poll(Chat("A", "1", "2", "3"));
+                Check(f.Published.Count == 0 && f.Requests.Count == 1, "Returning to a chat establishes a fresh baseline");
+                await f.Poll(Chat("A", "1", "2", "3", "4"));
+                Check(f.Requests.Count == 2, "A message appended while the chat is active starts a request");
+            }
+        }
+
         internal static void Main()
         {
             PublishedDraft().GetAwaiter().GetResult();
@@ -242,6 +263,7 @@ namespace SkypeAssistant
             MinimizedConversation().GetAwaiter().GetResult();
             PendingOnRestore().GetAwaiter().GetResult();
             ConfirmTrayDraft().GetAwaiter().GetResult();
+            LeaveActiveChat().GetAwaiter().GetResult();
             Console.WriteLine("{0} automatic flow checks passed.", checks);
         }
     }

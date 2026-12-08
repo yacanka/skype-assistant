@@ -1,0 +1,168 @@
+using System;
+using System.Runtime.InteropServices;
+using System.Threading;
+using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Controls;
+using System.Windows.Interop;
+using System.Windows.Threading;
+
+namespace SkypeAssistant
+{
+    internal static class ShortcutWindowTests
+    {
+        private const string ConversationClass = "LyncConversationWindowClass";
+        private static readonly WindowProcedure DefaultProcedure = DefWindowProc;
+
+        private delegate IntPtr WindowProcedure(IntPtr window, uint message, IntPtr wParam, IntPtr lParam);
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        private struct WindowClass
+        {
+            internal uint Style;
+            internal WindowProcedure Procedure;
+            internal int ClassExtra, WindowExtra;
+            internal IntPtr Instance, Icon, Cursor, Background;
+            internal string MenuName, ClassName;
+        }
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+        private static extern IntPtr GetModuleHandle(string moduleName);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern ushort RegisterClass(ref WindowClass windowClass);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern IntPtr CreateWindowEx(int extendedStyle, string className, string title, int style,
+            int x, int y, int width, int height, IntPtr parent, IntPtr menu, IntPtr instance, IntPtr parameter);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern IntPtr DefWindowProc(IntPtr window, uint message, IntPtr wParam, IntPtr lParam);
+
+        [DllImport("user32.dll")]
+        private static extern bool DestroyWindow(IntPtr window);
+
+        [DllImport("user32.dll")]
+        private static extern bool ShowWindow(IntPtr window, int command);
+
+        [DllImport("user32.dll")]
+        private static extern bool SetForegroundWindow(IntPtr window);
+
+        private static IntPtr CreateConversation(string title, IntPtr instance)
+        {
+            const int noActivate = 0x08000000;
+            const int overlappedWindow = 0x00CF0000;
+            IntPtr window = CreateWindowEx(noActivate, ConversationClass, title, overlappedWindow,
+                30, 30, 350, 240, IntPtr.Zero, IntPtr.Zero, instance, IntPtr.Zero);
+            if (window == IntPtr.Zero)
+                throw new Exception("Could not open the Win32 conversation fixture.");
+            return window;
+        }
+
+        [STAThread]
+        public static int Main()
+        {
+            IntPtr instance = GetModuleHandle(null);
+            var windowClass = new WindowClass { Instance = instance, ClassName = ConversationClass, Procedure = DefaultProcedure };
+            if (RegisterClass(ref windowClass) == 0)
+                throw new Exception("Could not register the Win32 conversation class.");
+
+            IntPtr chat = CreateConversation("Deniz", instance);
+            const int showWithoutActivation = 4;
+            ShowWindow(chat, showWithoutActivation);
+            var foregroundWindow = new Window { Title = "Foreground fixture", Width = 180, Height = 120 };
+            foregroundWindow.Show();
+            foregroundWindow.Activate();
+            IntPtr secondChat = CreateConversation("Ece", instance);
+            try
+            {
+                var parameters = new HwndSourceParameters("Conversation content", 300, 170)
+                {
+                    ParentWindow = chat,
+                    WindowStyle = 0x50000000
+                };
+                using (var content = new HwndSource(parameters))
+                {
+                    var history = new ListBox();
+                    AutomationProperties.SetAutomationId(history, "ChatHistoryListViewId");
+                    var label = new TextBlock { Text = "Merhaba" };
+                    AutomationProperties.SetAutomationId(label, "idMessage-MessageItem");
+                    var row = new ListBoxItem { Content = label };
+                    AutomationProperties.SetAutomationId(row, "TextItemSent");
+                    history.Items.Add(row);
+                    content.RootVisual = history;
+                    history.UpdateLayout();
+
+                    var dispatcher = Dispatcher.CurrentDispatcher;
+                    Exception failure = null;
+                    var reader = new Thread(delegate()
+                    {
+                        try
+                        {
+                            IntPtr foreground = SkypeCapture.ForegroundWindow();
+                            if (foreground == IntPtr.Zero || foreground == chat)
+                                throw new Exception("The Skype fixture must be behind the foreground window.");
+
+                            var read = SkypeCapture.Bind(foreground, null);
+                            ChatSnapshot snapshot = read();
+                            if (snapshot.Title != "Deniz" || snapshot.Transcript != "Ben: Merhaba")
+                                throw new Exception("The shortcut did not read the single visible background conversation.");
+
+                            if (SkypeCapture.Observe(null) != WatchReading.InactiveConversation)
+                                throw new Exception("Automatic suggestions must ignore a background conversation.");
+                            string diagnosis = SkypeCapture.Diagnose(null);
+                            if (!diagnosis.Contains("Deniz") || !diagnosis.Contains("Geçmiş okunabiliyor") || diagnosis.Contains("Merhaba"))
+                                throw new Exception("Diagnosis should show the detected title and result only: " + diagnosis);
+
+                            dispatcher.Invoke(new Action(delegate { ShowWindow(secondChat, showWithoutActivation); }));
+                            Reject(delegate { read(); }, "konuşma değişti");
+                            Reject(delegate { SkypeCapture.Read(foreground); }, "tek bir");
+
+                            dispatcher.Invoke(new Action(delegate { SetForegroundWindow(chat); }));
+                            WatchReading active = SkypeCapture.Observe(null);
+                            if (active == null || active.Window != chat || active.Transcript != "Ben: Merhaba")
+                                throw new Exception("Automatic capture must read the foreground conversation with another chat open.");
+
+                            dispatcher.Invoke(new Action(delegate { foregroundWindow.Activate(); }));
+                            if (SkypeCapture.Observe(null) != WatchReading.InactiveConversation)
+                                throw new Exception("Automatic capture must stop when focus leaves Skype.");
+                            WatchReading verified = SkypeCapture.VerifySuggestion(active, null);
+                            if (verified == null || verified.ConversationKey != active.ConversationKey)
+                                throw new Exception("An explicit click can verify the previously published conversation.");
+                        }
+                        catch (Exception ex) { failure = ex; }
+                        finally { dispatcher.BeginInvokeShutdown(DispatcherPriority.Normal); }
+                    });
+                    dispatcher.BeginInvoke(new Action(reader.Start));
+                    Dispatcher.Run();
+                    reader.Join();
+                    if (failure != null)
+                    {
+                        Console.Error.WriteLine(failure);
+                        return 1;
+                    }
+                }
+                Console.WriteLine("Shortcut discovery, diagnostics, foreground-only capture and explicit verification passed.");
+                return 0;
+            }
+            finally
+            {
+                DestroyWindow(secondChat);
+                DestroyWindow(chat);
+                foregroundWindow.Close();
+            }
+        }
+
+        private static void Reject(Action action, string reason)
+        {
+            try { action(); }
+            catch (InvalidOperationException ex)
+            {
+                if (!ex.Message.Contains(reason))
+                    throw;
+                return;
+            }
+            throw new Exception("The shortcut accepted an ambiguous conversation.");
+        }
+    }
+}

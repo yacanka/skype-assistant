@@ -21,11 +21,16 @@ internal static class ReplyServiceTests
         XElement input = XElement.Parse(first.Substring(first.IndexOf("<girdi>", StringComparison.Ordinal)));
         Expect(input.Element("sohbet").Value == transcript, "original transcript");
         Expect(input.Element("revizyon") == null, "initial prompt");
+        Expect(first.Contains("Konuşmanın dilini ve hitap biçimini koru."), "default tone matches the conversation");
+        string formal = await ReplyService.GenerateAsync(dll, transcript, null, null, token, ReplyTone.Formal);
+        Expect(formal.Contains("Resmî, ölçülü ve nazik bir ton kullan."), "formal tone reaches the provider");
         string revised = await ReplyService.GenerateAsync(dll, transcript, "ilk > taslak", "daha kısa & anlaşılır", token);
         input = XElement.Parse(revised.Substring(revised.IndexOf("<girdi>", StringComparison.Ordinal)));
         Expect(input.Element("sohbet").Value == transcript, "revision context");
         Expect(input.Element("taslak").Value == "ilk > taslak", "previous draft");
         Expect(input.Element("revizyon").Value == "daha kısa & anlaşılır", "revision instruction");
+        string friendly = await ReplyService.GenerateAsync(dll, transcript, "ilk taslak", "daha kısa", token, ReplyTone.Friendly);
+        Expect(friendly.Contains("Samimi ve doğal bir ton kullan."), "friendly tone reaches the provider on revisions");
         foreach (string marker in new [] { "TEST_EMPTY", "TEST_FAILURE" })
         {
             try { await ReplyService.GenerateAsync(dll, marker, null, null, token); }

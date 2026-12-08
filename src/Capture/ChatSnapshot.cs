@@ -85,7 +85,7 @@ namespace SkypeAssistant
 
         internal static InvalidOperationException UnknownAuthor()
         {
-            return new InvalidOperationException("Skype iletinin gönderenini güvenilir biçimde belirtmedi. Skype görünen adınızı tepsi menüsünden ayarlayıp yeniden deneyin.");
+            return new InvalidOperationException("Skype iletinin gönderenini güvenilir biçimde belirtmedi. Skype görünen adınızı Tercihler'den ayarlayıp yeniden deneyin.");
         }
     }
 }
