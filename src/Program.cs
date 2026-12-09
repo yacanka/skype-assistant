@@ -320,7 +320,7 @@ namespace SkypeAssistant
             busy = true;
             try
             {
-                using (var dialog = new ApiChatForm(lync.Choices, () => lync.Status) { Icon = appIcon })
+                using (var dialog = new ApiChatForm(lync.Choices, () => lync.Status, ReadHistoryAsync) { Icon = appIcon })
                 {
                     if (dialog.ShowDialog(preferences) != DialogResult.OK || stopping) return;
                     var chat = dialog.SelectedChat;
@@ -330,6 +330,18 @@ namespace SkypeAssistant
                 }
             }
             finally { busy = false; }
+        }
+
+        private async Task<string> ReadHistoryAsync(string key)
+        {
+            IntPtr window = lync.HistoryWindow(key);
+            if (window == IntPtr.Zero)
+                throw new InvalidOperationException("Seçilen sohbet görünür bir Skype penceresiyle eşleştirilemedi.");
+            string name = selfDisplayName;
+            var history = await Task.Run(() => SkypeCapture.ReadVisibleHistory(window, name));
+            if (stopping || lync.HistoryWindow(key) != window)
+                throw new InvalidOperationException("Geçmiş okunurken Skype konuşması değişti.");
+            return history.Transcript;
         }
 
         private void ShowDraft(string title, string transcript, string path, string preparedReply, Form owner = null)

@@ -19,6 +19,7 @@ namespace SkypeAssistant
                 AppDomain.CurrentDomain.AssemblyResolve += LyncAssemblies.Resolve;
                 TestLiveMessages();
                 TestApiPicker();
+                TestHistoryDraft();
                 TestSave(args.Length > 0 ? args[0] : null);
                 Console.WriteLine("Preferences open with current settings, preserve the old shortcut on a Windows conflict and apply a valid replacement.");
                 return 0;
@@ -28,6 +29,59 @@ namespace SkypeAssistant
                 Console.Error.WriteLine(ex);
                 return 1;
             }
+        }
+
+        private static void TestHistoryDraft()
+        {
+            var empty = new LiveTranscript().Read("history-key", "Deniz", IntPtr.Zero);
+            foreach (bool readable in new[] { true, false })
+            {
+                var pending = new System.Threading.Tasks.TaskCompletionSource<string>();
+                Action inspect = null;
+                using (var picker = new ApiChatForm(() => new[] { new ApiChatOption(empty, 1, 0) }, () => "",
+                    key =>
+                    {
+                        Application.OpenForms.OfType<ConversationHistoryForm>().Single().BeginInvoke(inspect);
+                        return readable ? System.Threading.Tasks.Task.FromResult("Deniz: Eski ileti") : pending.Task;
+                    }))
+                {
+                    Exception failure = null;
+                    picker.Shown += delegate
+                    {
+                        inspect = delegate
+                        {
+                            var history = Application.OpenForms.OfType<ConversationHistoryForm>().Single();
+                            try
+                            {
+                                var fields = ControlsIn(history).ToArray();
+                                var input = fields.OfType<TextBox>().Single();
+                                var send = fields.OfType<Button>().Single(b => b.Text == "Yanıt hazırla");
+                                if (readable) Check(input.Text == "Deniz: Eski ileti", "Load existing history");
+                                else
+                                {
+                                    Check(!send.Enabled, "Empty history cannot generate");
+                                    input.Text = new string('x', 8001);
+                                    Check(!send.Enabled, "Oversize history must be edited");
+                                    input.Text = "Deniz: Eski ileti";
+                                    pending.SetResult("Late result");
+                                    Application.DoEvents();
+                                    Check(input.Text == "Deniz: Eski ileti", "Preserve pasted history during asynchronous loading");
+                                }
+                                send.PerformClick();
+                            }
+                            catch (Exception ex) { failure = ex; history.Close(); }
+                        };
+                        ControlsIn(picker).OfType<Button>().Single(b => b.Text.StartsWith("Geçmişten")).PerformClick();
+                        if (failure != null) picker.Close();
+                    };
+                    var result = picker.ShowDialog();
+                    if (failure != null) throw failure;
+                    Check(result == DialogResult.OK && picker.SelectedChat.Transcript == "Deniz: Eski ileti" &&
+                        picker.SelectedChat.ConversationKey == "history-key" && empty.Messages.Length == 0,
+                        "Use existing history for selected conversation with zero live events");
+                }
+            }
+            Console.WriteLine("Automatic and pasted history, length limit and zero live events passed.");
         }
 
         private static void TestApiPicker()

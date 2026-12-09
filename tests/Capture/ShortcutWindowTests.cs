@@ -108,6 +108,9 @@ namespace SkypeAssistant
                             ChatSnapshot snapshot = read();
                             if (snapshot.Title != "Deniz" || snapshot.Transcript != "Ben: Merhaba")
                                 throw new Exception("The shortcut did not read the single visible background conversation.");
+                            ChatSnapshot existing = SkypeCapture.ReadVisibleHistory(chat, null);
+                            if (existing.Title != snapshot.Title || existing.Transcript != snapshot.Transcript)
+                                throw new Exception("Read the selected window's existing messages without any live SDK events.");
 
                             if (SkypeCapture.Observe(null) != WatchReading.InactiveConversation)
                                 throw new Exception("Automatic suggestions must ignore a background conversation.");

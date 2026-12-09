@@ -1,6 +1,7 @@
 using System;
 using System.Drawing;
 using System.Linq;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 
 namespace SkypeAssistant
@@ -28,11 +29,12 @@ namespace SkypeAssistant
         private readonly TextBox preview = new TextBox { Dock = DockStyle.Fill, Multiline = true, ReadOnly = true,
             ScrollBars = ScrollBars.Vertical, AccessibleName = "Bu oturumda alınan iletiler" };
         private readonly Button prepare = new Button { AutoSize = true, Text = "Yanıt hazırla" };
+        private readonly Button history = new Button { AutoSize = true, Text = "Geçmişten yanıt hazırla…" };
         private readonly Func<ApiChatOption[]> read;
         private readonly Func<string> connectionStatus;
         internal WatchReading SelectedChat { get; private set; }
 
-        internal ApiChatForm(Func<ApiChatOption[]> read, Func<string> connectionStatus)
+        internal ApiChatForm(Func<ApiChatOption[]> read, Func<string> connectionStatus, Func<string, Task<string>> readHistory = null)
         {
             this.read = read;
             this.connectionStatus = connectionStatus;
@@ -54,11 +56,30 @@ namespace SkypeAssistant
             var buttons = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, FlowDirection = FlowDirection.RightToLeft };
             var close = new Button { AutoSize = true, Text = "Kapat", DialogResult = DialogResult.Cancel };
             var refresh = new Button { AutoSize = true, Text = "Yenile" };
-            buttons.Controls.AddRange(new Control[] { close, prepare, refresh });
+            buttons.Controls.AddRange(new Control[] { close, prepare, history, refresh });
             layout.Controls.Add(buttons, 0, 3);
             CancelButton = close;
             chats.SelectedIndexChanged += delegate { ShowSelection(); };
             refresh.Click += delegate { Reload(); };
+            history.Click += delegate
+            {
+                var selected = ((ApiChatOption)chats.SelectedItem).Reading;
+                using (var dialog = new ConversationHistoryForm(selected.Title, () => readHistory == null ?
+                    Task.FromResult<string>(null) : readHistory(selected.ConversationKey)))
+                {
+                    if (dialog.ShowDialog(this) != DialogResult.OK) return;
+                    Reload();
+                    var current = chats.SelectedItem as ApiChatOption;
+                    if (current == null || current.Reading.ConversationKey != selected.ConversationKey)
+                    {
+                        status.Text = "Seçtiğiniz sohbet kapandı. Başka bir sohbet seçin.";
+                        return;
+                    }
+                    SelectedChat = new WatchReading(selected.ConversationKey, selected.Title, dialog.Transcript,
+                        new WatchMessage[0], selected.Window);
+                    DialogResult = DialogResult.OK;
+                }
+            };
             prepare.Click += delegate
             {
                 var before = (ApiChatOption)chats.SelectedItem;
@@ -91,6 +112,7 @@ namespace SkypeAssistant
         private void ShowSelection()
         {
             var choice = chats.SelectedItem as ApiChatOption;
+            history.Enabled = choice != null;
             prepare.Enabled = choice != null && choice.Reading.Messages.Length > 0;
             preview.Text = choice == null ? "" : choice.Reading.Transcript;
             if (choice == null)
@@ -98,7 +120,7 @@ namespace SkypeAssistant
                 status.Text = chats.Items.Count == 0 ? connectionStatus() : "Önizlemek için bir sohbet seçin.";
                 return;
             }
-            status.Text = String.Format("Karşı tarafın ileti kanalı: {0}. Alınan gelen ileti: {1}. Okunabilir ileti: {2}.",
+            status.Text = String.Format("Karşı tarafın ileti kanalı: {0}. Bu oturumda alınan gelen ileti: {1}. Okunabilir canlı ileti: {2}.",
                 choice.RemoteChannels, choice.Received, choice.Reading.Messages.Length);
             if (prepare.Enabled) return;
             if (choice.RemoteChannels == 0)

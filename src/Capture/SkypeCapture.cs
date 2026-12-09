@@ -141,6 +141,19 @@ namespace SkypeAssistant
             return Bind(expectedWindow, selfDisplayName)();
         }
 
+        // The caller verifies the SDK conversation key on both sides of this read.
+        internal static ChatSnapshot ReadVisibleHistory(IntPtr window, string selfDisplayName)
+        {
+            return WithAccessibleWindow(delegate
+            {
+                if (!IsConversationWindow(window) || !CanObserve(window, true)) throw Changed();
+                Source before = Locate(window, false);
+                string text = SkypeHistory.Read(before.History, selfDisplayName, before.Peer);
+                if (!before.Matches(Locate(window, false)) || !CanObserve(window, true)) throw Changed();
+                return new ChatSnapshot(before.Title, text);
+            });
+        }
+
         internal static string Diagnose(string selfDisplayName, string apiFallback = null)
         {
             string window = null;

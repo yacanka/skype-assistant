@@ -14,6 +14,7 @@ namespace SkypeAssistant
     {
         [DllImport("user32.dll")] private static extern bool IsChild(IntPtr parent, IntPtr child);
         [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr window);
+        [DllImport("user32.dll")] private static extern IntPtr GetAncestor(IntPtr window, uint flag);
 
         private sealed class Chat
         {
@@ -164,7 +165,24 @@ namespace SkypeAssistant
             return SkypeCapture.ForegroundWindow() == foreground && SkypeCapture.SingleOpenConversation() == window ? result : null;
         }
 
-        internal WatchReading Read(IntPtr window, bool verifying)
+        internal IntPtr HistoryWindow(string key)
+        {
+            var entry = chats.FirstOrDefault(pair => pair.Value.Key == key);
+            if (entry.Key == null) return IntPtr.Zero;
+            IntPtr window = IntPtr.Zero;
+            try
+            {
+                var handle = LyncClient.GetAutomation().GetConversationWindow(entry.Key).Handle;
+                if (handle != IntPtr.Zero) window = GetAncestor(handle, 2); // GA_ROOT
+            }
+            catch (LyncClientException) { }
+            catch (COMException) { }
+            if (!SkypeCapture.IsConversationWindow(window)) window = SkypeCapture.SingleOpenConversation();
+            var match = Read(window, true, requireListener: false);
+            return match != null && match.ConversationKey == key ? window : IntPtr.Zero;
+        }
+
+        internal WatchReading Read(IntPtr window, bool verifying, bool requireListener = true)
         {
             if (manager == null || !SkypeCapture.IsConversationWindow(window) || !SkypeCapture.CanObserve(window, verifying))
                 return null;
@@ -192,7 +210,7 @@ namespace SkypeAssistant
                     candidates = new List<Conversation> { candidates[selected] };
                 }
                 Chat match;
-                if (candidates.Count != 1 || !chats.TryGetValue(candidates[0], out match) || match.Listeners.Count == 0 ||
+                if (candidates.Count != 1 || !chats.TryGetValue(candidates[0], out match) || (requireListener && match.Listeners.Count == 0) ||
                     !SkypeCapture.CanObserve(window, verifying) || title != SkypeCapture.Caption(window)) return null;
                 return match.Transcript.Read(match.Key, title, window);
             }
