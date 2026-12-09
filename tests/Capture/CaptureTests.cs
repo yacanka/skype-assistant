@@ -135,6 +135,26 @@ namespace SkypeAssistant
                 Check(watched.Transcript == text && watched.Messages.Length == 2 &&
                     !watched.Messages[0].Outgoing && watched.Messages[1].Outgoing &&
                     watched.Messages[1].Text == "Yanıt\nİkinci satır", "Observed order, attribution or message body");
+                dispatcher.Invoke(new Action(delegate
+                {
+                    AutomationProperties.SetAutomationId(active, "UnrecognizedContainer");
+                    AutomationProperties.SetAutomationId(other, "AnotherContainer");
+                    window.UpdateLayout();
+                }));
+                var inferred = SkypeHistory.Locate(root, root.Current.ProcessId);
+                Check(Automation.Compare(inferred, history) && SkypeHistory.Read(inferred, "Ece", "Deniz") == text,
+                    "Recognize unmarked history from its own message rows");
+                Check(SkypeHistory.ReadForWatch(inferred, "Ece", "Deniz", "fixture", "Deniz").Transcript == text,
+                    "Observe unmarked history and verify its latest row");
+                dispatcher.Invoke(new Action(delegate { other.Visibility = Visibility.Visible; window.UpdateLayout(); }));
+                Reject(delegate { SkypeHistory.Locate(root, root.Current.ProcessId); }, "birden fazla");
+                dispatcher.Invoke(new Action(delegate
+                {
+                    other.Visibility = Visibility.Collapsed;
+                    AutomationProperties.SetAutomationId(active, "ChatHistoryListViewId");
+                    AutomationProperties.SetAutomationId(other, "ChatHistoryListViewId");
+                    window.UpdateLayout();
+                }));
                 WatchReading repeated = SkypeHistory.ReadForWatch(history, "Ece", "Deniz", "fixture", "Deniz");
                 Check(watched.Messages[0].Id == repeated.Messages[0].Id && watched.Messages[1].Id == repeated.Messages[1].Id,
                     "Row identity changed between observations");
@@ -172,6 +192,9 @@ namespace SkypeAssistant
                 Reject(delegate { SkypeHistory.Read(history, "Ece", "Deniz"); }, "öğe türü");
                 Reject(delegate { SkypeHistory.ReadForWatch(history, "Ece", "Deniz", "fixture", "Deniz"); }, "öğe türü");
                 dispatcher.Invoke(new Action(delegate { active.Items.Clear(); window.UpdateLayout(); }));
+                dispatcher.Invoke(new Action(delegate { AutomationProperties.SetAutomationId(active, "UnrecognizedContainer"); }));
+                Reject(delegate { SkypeHistory.Locate(root, root.Current.ProcessId, diagnosing: true); }, "Görünür denetimler: List/ListBox");
+                dispatcher.Invoke(new Action(delegate { AutomationProperties.SetAutomationId(active, "ChatHistoryListViewId"); }));
                 watched = SkypeHistory.ReadForWatch(history, "Ece", "Deniz", "fixture", "Deniz");
                 Check(watched.Transcript == "" && watched.Messages.Length == 0, "Confirmed empty conversation");
                 Reject(delegate { SkypeHistory.Read(history, "Ece", "Deniz"); }, "bulunamadı");

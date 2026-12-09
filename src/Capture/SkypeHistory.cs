@@ -19,8 +19,14 @@ namespace SkypeAssistant
         private static readonly Condition Details = SkypeCapture.Marker(Author.Concat(Body).Concat(Unsent)
             .Concat(Dividers).Concat(new[] { "TextItemSent", "TextItemReceived" }).ToArray());
         private static readonly TreeWalker RowParents = new TreeWalker(new OrCondition(History, Row));
+        private static readonly Condition Containers = new OrCondition(
+            new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.List),
+            new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Document),
+            new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.DataGrid));
+        private static readonly TreeWalker MessageParents = new TreeWalker(new OrCondition(Containers, Row, History));
+        private static readonly Condition MessageBody = SkypeCapture.Marker(Body);
 
-        internal static AutomationElement Locate(AutomationElement root, int pid, bool minimized = false)
+        internal static AutomationElement Locate(AutomationElement root, int pid, bool minimized = false, bool diagnosing = false)
         {
             AutomationElement leaf = null;
             foreach (AutomationElement candidate in root.FindAll(TreeScope.Descendants, History))
@@ -32,9 +38,50 @@ namespace SkypeAssistant
                 else if (!DescendsFrom(leaf, candidate))
                     throw new InvalidOperationException("Bu pencerede birden fazla sohbet geçmişi görünüyor. İstenen sohbeti ayrı pencerede açın.");
             }
-            if (leaf == null)
-                throw new InvalidOperationException("Skype'ın etkin sohbet geçmişi tanınmadı. Yazışma bölümünü açıp yeniden deneyin.");
-            return leaf;
+            if (leaf != null)
+                return leaf;
+
+            var controls = new SortedSet<string>();
+            foreach (AutomationElement candidate in root.FindAll(TreeScope.Element | TreeScope.Descendants, Containers))
+            {
+                if (candidate.Current.ProcessId != pid || (!minimized && !Visible(candidate)))
+                    continue;
+                if (diagnosing)
+                    controls.Add(candidate.Current.ControlType.ProgrammaticName.Replace("ControlType.", "") + "/" + candidate.Current.ClassName);
+                if (candidate.FindFirst(TreeScope.Descendants, MessageBody) == null)
+                    continue;
+                // A generic list can also contain contacts or tabs. Require a Skype
+                // message body inside a row belonging to this specific container.
+                for (var row = MessageParents.GetLastChild(candidate); row != null; row = MessageParents.GetPreviousSibling(row))
+                {
+                    if (row.FindFirst(TreeScope.Element, Row) == null ||
+                        row.Current.ProcessId != pid || (!minimized && !Visible(row)))
+                        continue;
+                    var body = row.FindFirst(TreeScope.Descendants, MessageBody);
+                    if (body == null || body.Current.ProcessId != pid || (!minimized && !Visible(body)) ||
+                        !Automation.Compare(MessageParents.GetParent(body), row))
+                        continue;
+                    if (leaf != null)
+                        throw new InvalidOperationException("Bu pencerede birden fazla sohbet geçmişi görünüyor. İstenen sohbeti ayrı pencerede açın.");
+                    leaf = candidate;
+                    break;
+                }
+            }
+            if (leaf != null)
+                return leaf;
+            if (diagnosing && controls.Count == 0)
+            {
+                var panes = new OrCondition(
+                    new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Pane),
+                    new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Custom),
+                    new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Edit));
+                foreach (AutomationElement pane in root.FindAll(TreeScope.Descendants, panes))
+                    if (pane.Current.ProcessId == pid && Visible(pane))
+                        controls.Add(pane.Current.ControlType.ProgrammaticName.Replace("ControlType.", "") + "/" + pane.Current.ClassName);
+            }
+            string detail = diagnosing ? " Görünür denetimler: " +
+                (controls.Count == 0 ? "yok" : String.Join(", ", controls.Take(10))) + "." : "";
+            throw new InvalidOperationException("Skype'ın etkin sohbet geçmişi tanınmadı." + detail);
         }
 
         internal static string Read(AutomationElement history, string selfDisplayName, string peer)
@@ -64,11 +111,13 @@ namespace SkypeAssistant
 
         private static IEnumerable<AutomationElement> LatestRows(AutomationElement history, bool newestOnly)
         {
+            var parents = history.FindFirst(TreeScope.Element, History) != null ? RowParents : MessageParents;
             if (newestOnly)
             {
-                for (var row = RowParents.GetLastChild(history); row != null; row = RowParents.GetPreviousSibling(row))
+                for (var row = parents.GetLastChild(history); row != null; row = parents.GetPreviousSibling(row))
                 {
-                    if (NestedRow(row, history))
+                    if ((parents == MessageParents && row.FindFirst(TreeScope.Element, Row) == null) ||
+                        NestedRow(row, history, parents))
                         throw UnsupportedRow();
                     yield return row;
                 }
@@ -77,7 +126,7 @@ namespace SkypeAssistant
             {
                 AutomationElementCollection rows = history.FindAll(TreeScope.Descendants, Row);
                 for (int i = rows.Count - 1; i >= 0; i--)
-                    if (!NestedRow(rows[i], history))
+                    if (!NestedRow(rows[i], history, parents))
                         yield return rows[i];
             }
         }
@@ -266,9 +315,9 @@ namespace SkypeAssistant
             return new InvalidOperationException("Son ileti görünmüyor. Skype konuşmasını en alta kaydırıp yeniden deneyin.");
         }
 
-        private static bool NestedRow(AutomationElement row, AutomationElement history)
+        private static bool NestedRow(AutomationElement row, AutomationElement history, TreeWalker parents)
         {
-            AutomationElement parent = RowParents.GetParent(row);
+            AutomationElement parent = parents.GetParent(row);
             if (parent == null)
                 throw new InvalidOperationException("Skype sohbet geçmişi okuma sırasında değişti.");
             return !Automation.Compare(parent, history);

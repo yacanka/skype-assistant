@@ -184,7 +184,7 @@ namespace SkypeAssistant
             {
                 if (!stillSelected())
                     throw Changed();
-                return Locate(target, !discover, discover && !diagnosing);
+                return Locate(target, !discover, discover && !diagnosing, diagnosing);
             };
             Source bound = WithAccessibleWindow(locate);
             bound.History = null;
@@ -225,7 +225,7 @@ namespace SkypeAssistant
             }
         }
 
-        private static Source Locate(IntPtr expected, bool requireForeground, bool singleTabOnly = false)
+        private static Source Locate(IntPtr expected, bool requireForeground, bool singleTabOnly = false, bool diagnosing = false)
         {
             if (expected == IntPtr.Zero || (requireForeground && ForegroundWindow() != expected))
                 throw new InvalidOperationException("Kısayola, okumak istediğiniz Skype konuşması ön plandayken basın.");
@@ -280,7 +280,7 @@ namespace SkypeAssistant
             if (!HasConversationTitle(title))
                 throw new InvalidOperationException("Skype, açık konuşma için bir ad bildirmedi. İstediğiniz konuşmayı öne getirip yeniden deneyin.");
             AutomationElement chat = frame == expected ? root : AutomationElement.FromHandle(frame);
-            AutomationElement history = SkypeHistory.Locate(chat, pid);
+            AutomationElement history = SkypeHistory.Locate(chat, pid, diagnosing: diagnosing);
             string peer = IdentifyPeer(chat, title, windowClass == TabHostClass && tabId.Length == 0 && frame == expected);
             if (requireForeground && ForegroundWindow() != expected)
                 throw AmbiguousTab();
