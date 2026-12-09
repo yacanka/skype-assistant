@@ -18,6 +18,7 @@ namespace SkypeAssistant
             {
                 AppDomain.CurrentDomain.AssemblyResolve += LyncAssemblies.Resolve;
                 TestLiveMessages();
+                TestApiPicker();
                 TestSave(args.Length > 0 ? args[0] : null);
                 Console.WriteLine("Preferences open with current settings, preserve the old shortcut on a Windows conflict and apply a valid replacement.");
                 return 0;
@@ -26,6 +27,54 @@ namespace SkypeAssistant
             {
                 Console.Error.WriteLine(ex);
                 return 1;
+            }
+        }
+
+        private static void TestApiPicker()
+        {
+            var live = new LiveTranscript();
+            var other = new LiveTranscript();
+            other.Append("Başka konuşma", "Ada", false);
+            var choices = new ApiChatOption[0];
+            Func<ApiChatOption[]> read = () => choices;
+            using (var picker = new ApiChatForm(read, () => "Açık sohbet: 0."))
+            {
+                Exception failure = null;
+                picker.Shown += delegate
+                {
+                    try
+                    {
+                        var fields = ControlsIn(picker).ToArray();
+                        var list = fields.OfType<ComboBox>().Single();
+                        var status = fields.OfType<Label>().Single();
+                        var prepare = fields.OfType<Button>().Single(b => b.Text == "Yanıt hazırla");
+                        var refresh = fields.OfType<Button>().Single(b => b.Text == "Yenile");
+                        Check(status.Text.Contains("Açık sohbet: 0") && !prepare.Enabled, "Empty API selection explains connection status");
+                        choices = new[] { new ApiChatOption(live.Read("first", "Adsız sohbet", IntPtr.Zero), 0, 0) };
+                        refresh.PerformClick();
+                        Check(list.SelectedIndex == 0 && !prepare.Enabled && status.Text.Contains("henüz dinlenemiyor"),
+                            "Unnamed conversation without a remote channel is listed");
+                        choices[0] = new ApiChatOption(live.Read("first", "Adsız sohbet", IntPtr.Zero), 1, 1);
+                        refresh.PerformClick();
+                        Check(!prepare.Enabled && status.Text.Contains("önizlenebilen bir metin yok"), "Event received without usable text");
+                        live.Append("Deneme", "Deniz", false);
+                        choices = new[] { new ApiChatOption(other.Read("second", "Adsız sohbet", IntPtr.Zero), 1, 1),
+                            new ApiChatOption(live.Read("first", "Adsız sohbet", IntPtr.Zero), 1, 1) };
+                        refresh.PerformClick();
+                        Check(list.SelectedIndex == 1 && prepare.Enabled && fields.OfType<TextBox>().Single().Text.Contains("Deneme"),
+                            "Preserve conversation identity when duplicate titles reorder");
+                        live.Append("Yeni", "Deniz", false);
+                        choices[1] = new ApiChatOption(live.Read("first", "Adsız sohbet", IntPtr.Zero), 1, 2);
+                        prepare.PerformClick();
+                        Check(picker.SelectedChat == null && status.Text.Contains("değişti"), "Review new messages before generating");
+                        prepare.PerformClick();
+                    }
+                    catch (Exception ex) { failure = ex; picker.DialogResult = DialogResult.Cancel; }
+                };
+                var result = picker.ShowDialog();
+                if (failure != null) throw failure;
+                Check(result == DialogResult.OK && picker.SelectedChat.ConversationKey == "first", "Use explicitly selected API chat");
+                Console.WriteLine("API picker: empty, unnamed, unreadable, duplicate titles, refresh and explicit selection passed.");
             }
         }
 
@@ -64,8 +113,9 @@ namespace SkypeAssistant
             {
                 Check(registration.TrySet(modifiers | Keys.F23), "The starting shortcut must register: " + Marshal.GetLastWin32Error());
                 Check(otherRegistration.TrySet(modifiers | Keys.F24), "Another window must reserve the conflicting shortcut");
+                bool opened = false;
                 using (var dialog = new PreferencesForm("Deniz", path, true, registration.Current, ReplyTone.Formal, registration.TrySet,
-                    () => "Lync API: test bağlantısı"))
+                    () => "Lync API: test bağlantısı", openApiChat: () => opened = true))
                 {
                     Exception failure = null;
                     dialog.Shown += delegate
@@ -75,6 +125,8 @@ namespace SkypeAssistant
                             var fields = ControlsIn(dialog).ToArray();
                             fields.OfType<Button>().Single(b => b.Text == "Lync API bağlantısını test et").PerformClick();
                             Check(fields.OfType<Label>().Any(l => l.Text == "Lync API: test bağlantısı"), "API diagnostic status is visible");
+                            fields.OfType<Button>().Single(b => b.Text == "API sohbetinden yanıt hazırla").PerformClick();
+                            Check(opened, "Select an API chat while preferences are open");
                             var key = fields.OfType<ComboBox>().Single(c => c.AccessibleName == "Kısayol tuşu");
                             var tone = fields.OfType<ComboBox>().Single(c => c.AccessibleName == "Yanıt tonu");
                             Check(dialog.DisplayName == "Deniz" && dialog.AssemblyPath == path &&

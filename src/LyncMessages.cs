@@ -22,6 +22,8 @@ namespace SkypeAssistant
             internal readonly Dictionary<InstantMessageModality, EventHandler<MessageSentEventArgs>> Listeners =
                 new Dictionary<InstantMessageModality, EventHandler<MessageSentEventArgs>>();
             internal readonly LiveTranscript Transcript = new LiveTranscript();
+            internal int RemoteChannels;
+            internal int Received;
         }
 
         private readonly Dictionary<Conversation, Chat> chats = new Dictionary<Conversation, Chat>();
@@ -34,19 +36,14 @@ namespace SkypeAssistant
         internal string Status { get { return "Lync API: " + state; } }
         internal bool HasOpenChats { get { return chats.Count > 0; } }
         internal const string Waiting = "Lync API bu konuşmayı dinliyor. Asistan açıldıktan sonra bu sohbete yeni bir yazılı ileti geldiğinde yeniden deneyin.";
-        internal const string SelectChat = "API sohbetini seçmek için bildirim alanındaki asistan simgesine sağ tıklayıp ‘API sohbetinden yanıt hazırla’ menüsünü açın.";
+        internal const string SelectChat = "‘API sohbetinden yanıt hazırla’ ile görüşmeyi listeden seçebilirsiniz.";
 
-        internal IEnumerable<KeyValuePair<string, string>> Choices()
-        {
-            return chats.Values.Where(c => c.Listeners.Count > 0 && !String.IsNullOrWhiteSpace(c.Title))
-                .Select(c => new KeyValuePair<string, string>(c.Key, c.Title)).OrderBy(p => p.Value).ToArray();
-        }
-
-        internal WatchReading ReadChoice(string key)
+        internal ApiChatOption[] Choices()
         {
             Refresh();
-            Chat chat = chats.Values.SingleOrDefault(c => c.Key == key);
-            return chat == null ? null : chat.Transcript.Read(key, chat.Title, IntPtr.Zero);
+            return chats.Values.Select(c => new ApiChatOption(c.Transcript.Read(c.Key,
+                String.IsNullOrWhiteSpace(c.Title) ? "Adsız sohbet" : c.Title, IntPtr.Zero), c.RemoteChannels, c.Received))
+                .OrderBy(c => c.Reading.Title).ThenBy(c => c.Reading.ConversationKey).ToArray();
         }
 
         internal void Refresh()
@@ -106,16 +103,18 @@ namespace SkypeAssistant
         {
             var current = new HashSet<InstantMessageModality>();
             var names = new List<string>();
+            int remoteChannels = 0;
             foreach (var participant in conversation.Participants)
             {
                 bool self = participant.IsSelf;
                 string name = self ? null : DisplayName(participant);
-                if (!self) names.Add(name ?? participant.Contact.Uri);
+                if (!self) names.Add(name);
                 string author = self ? null : (name ?? "Katılımcı");
                 Modality channel;
                 if (!participant.Modalities.TryGetValue(ModalityTypes.InstantMessage, out channel)) continue;
                 var instant = (InstantMessageModality)channel;
                 current.Add(instant);
+                if (!self) remoteChannels++;
                 if (chat.Listeners.ContainsKey(instant)) continue;
                 EventHandler<MessageSentEventArgs> handler = delegate(object sender, MessageSentEventArgs args)
                 {
@@ -127,14 +126,15 @@ namespace SkypeAssistant
                         Chat active;
                         if (disposed || !chats.TryGetValue(conversation, out active) || active != chat ||
                             !chat.Listeners.ContainsKey(instant)) return;
-                        if (!self) received++;
+                        if (!self) { received++; chat.Received++; }
                         chat.Transcript.Append(body, author, self);
                     }, null);
                 };
                 instant.InstantMessageReceived += handler;
                 chat.Listeners.Add(instant, handler);
             }
-            chat.Title = String.Join(", ", names);
+            chat.Title = names.Any(String.IsNullOrWhiteSpace) ? null : String.Join(", ", names);
+            chat.RemoteChannels = remoteChannels;
             foreach (var old in chat.Listeners.Keys.Except(current).ToArray())
             {
                 old.InstantMessageReceived -= chat.Listeners[old];
@@ -144,8 +144,14 @@ namespace SkypeAssistant
 
         private static string DisplayName(Participant participant)
         {
-            try { return participant.Contact.GetContactInformation(ContactInformationType.DisplayName) as string; }
+            try
+            {
+                var contact = participant.Contact;
+                string name = contact.GetContactInformation(ContactInformationType.DisplayName) as string;
+                return String.IsNullOrWhiteSpace(name) ? contact.Uri : name;
+            }
             catch (LyncClientException) { return null; }
+            catch (COMException) { return null; }
         }
 
         internal WatchReading ReadSelected(IntPtr foreground)

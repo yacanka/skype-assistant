@@ -24,7 +24,8 @@ namespace SkypeAssistant
         internal ReplyTone Tone { get { return (ReplyTone)tone.SelectedIndex; } }
 
         internal PreferencesForm(string name, string path, bool automaticSuggestions, Keys shortcut, ReplyTone replyTone,
-            Func<Keys, bool> setShortcut, Func<string> apiStatus = null, Func<WatchReading> activeApiChat = null, Func<bool> hasApiChats = null)
+            Func<Keys, bool> setShortcut, Func<string> apiStatus = null, Func<WatchReading> activeApiChat = null, Func<bool> hasApiChats = null,
+            Action openApiChat = null)
         {
             Text = "Skype Yanıt Asistanı – Tercihler";
             Font = SystemFonts.MessageBoxFont;
@@ -128,6 +129,12 @@ namespace SkypeAssistant
                 AddFullRow(layout, apiTest);
             }
             AddFullRow(layout, test);
+            if (openApiChat != null)
+            {
+                var select = new Button { Text = "API sohbetinden yanıt hazırla", AutoSize = true };
+                select.Click += delegate { openApiChat(); };
+                AddFullRow(layout, select);
+            }
             AddFullRow(layout, testStatus);
             AddFullRow(layout, saveStatus);
             var buttons = Flow(cancel, save);

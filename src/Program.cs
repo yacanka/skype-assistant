@@ -2,7 +2,6 @@ using System;
 using System.Configuration;
 using System.Drawing;
 using System.IO;
-using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
@@ -97,6 +96,7 @@ namespace SkypeAssistant
         private bool busy;
         private bool stopping;
         private DraftForm preview;
+        private PreferencesForm preferences;
 
         internal AssistantContext()
         {
@@ -117,23 +117,8 @@ namespace SkypeAssistant
             menu.Items.Add(openSuggestion);
             var apiChats = new ToolStripMenuItem("API sohbetinden yanıt hazırla");
             menu.Items.Add(apiChats);
-            menu.Opening += delegate
-            {
-                while (apiChats.DropDownItems.Count > 0)
-                {
-                    var previous = apiChats.DropDownItems[0];
-                    apiChats.DropDownItems.RemoveAt(0);
-                    previous.Dispose();
-                }
-                var choices = lync.Choices().ToArray();
-                apiChats.Enabled = !busy && choices.Length > 0;
-                foreach (var choice in choices)
-                {
-                    string key = choice.Key;
-                    var item = apiChats.DropDownItems.Add(choice.Value.Replace("&", "&&"), null, delegate { OpenApiChat(key); });
-                    item.Enabled = choices.Count(c => c.Value == choice.Value) == 1;
-                }
-            };
+            menu.Opening += delegate { apiChats.Enabled = !busy && !stopping; };
+            apiChats.Click += delegate { OpenApiChat(); };
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add("Tercihler…", null, delegate { OpenPreferences(); });
             menu.Items.Add("Çıkış", null, delegate { ExitThread(); });
@@ -215,7 +200,7 @@ namespace SkypeAssistant
 
         private async void OpenSuggestion()
         {
-            if (busy || stopping || suggestedChat == null) return;
+            if (busy || stopping || preferences != null || suggestedChat == null) return;
             var monitor = automatic;
             var chat = suggestedChat;
             busy = true;
@@ -255,14 +240,14 @@ namespace SkypeAssistant
 
         private void OpenPreferences()
         {
-            if (busy || stopping) return;
-            busy = true;
+            if (busy || stopping || preferences != null) return;
             try
             {
                 using (var dialog = new PreferencesForm(selfDisplayName, outlookAssembly, automaticSuggestions,
                     shortcut.Current, tone, shortcut.TrySet, () => { lync.Refresh(); return lync.Status; },
-                    () => lync.ReadSelected(SkypeCapture.ForegroundWindow()), () => lync.HasOpenChats) { Icon = appIcon })
+                    () => lync.ReadSelected(SkypeCapture.ForegroundWindow()), () => lync.HasOpenChats, OpenApiChat) { Icon = appIcon })
                 {
+                    preferences = dialog;
                     if (dialog.ShowDialog() != DialogResult.OK) return;
                     bool restart = selfDisplayName != dialog.DisplayName || outlookAssembly != dialog.AssemblyPath ||
                         automaticSuggestions != dialog.AutomaticSuggestions || tone != dialog.Tone;
@@ -275,7 +260,7 @@ namespace SkypeAssistant
                     SaveSettings();
                 }
             }
-            finally { busy = false; }
+            finally { preferences = null; }
         }
 
         private string TrayText()
@@ -300,7 +285,7 @@ namespace SkypeAssistant
         private async void OnShortcut(object sender, EventArgs args)
         {
             if (preview != null && preview.ContainsFocus) return;
-            if (busy || stopping) return;
+            if (busy || stopping || preferences != null) return;
             busy = true;
             try
             {
@@ -329,29 +314,39 @@ namespace SkypeAssistant
             finally { busy = false; }
         }
 
-        private void OpenApiChat(string key)
+        private void OpenApiChat()
         {
             if (busy || stopping) return;
             busy = true;
             try
             {
-                WatchReading chat = lync.ReadChoice(key);
-                if (chat == null) { Notify("Seçtiğiniz API sohbeti kapandı."); return; }
-                if (chat.Messages.Length == 0) { Notify(LyncMessages.Waiting); return; }
-                string path = ConfiguredAssembly() ?? ChooseAssembly();
-                if (path != null && !stopping) ShowDraft(chat.Title, chat.Transcript, path, null);
+                using (var dialog = new ApiChatForm(lync.Choices, () => lync.Status) { Icon = appIcon })
+                {
+                    if (dialog.ShowDialog(preferences) != DialogResult.OK || stopping) return;
+                    var chat = dialog.SelectedChat;
+                    string path = preferences != null && File.Exists(preferences.AssemblyPath) ? preferences.AssemblyPath : ConfiguredAssembly();
+                    if (path == null) path = preferences == null ? ChooseAssembly() : PreferencesForm.PickAssembly(preferences);
+                    if (path != null && !stopping) ShowDraft(chat.Title, chat.Transcript, path, null, preferences);
+                }
             }
             finally { busy = false; }
         }
 
-        private void ShowDraft(string title, string transcript, string path, string preparedReply)
+        private void ShowDraft(string title, string transcript, string path, string preparedReply, Form owner = null)
         {
             if (preview != null) preview.Close();
             preview = new DraftForm(title, (previous, revision, token) =>
                 ReplyService.GenerateAsync(path, transcript, previous, revision, token, tone), preparedReply) { Icon = appIcon };
             preview.FormClosed += delegate { preview = null; };
-            preview.Show();
-            preview.Activate();
+            if (owner != null)
+            {
+                using (var modal = preview) modal.ShowDialog(owner);
+            }
+            else
+            {
+                preview.Show();
+                preview.Activate();
+            }
         }
 
         private static void Notify(string message)
