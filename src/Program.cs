@@ -2,6 +2,7 @@ using System;
 using System.Configuration;
 using System.Drawing;
 using System.IO;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
@@ -114,6 +115,25 @@ namespace SkypeAssistant
                 shortcut.TrySet(ShortcutWindow.Default);
 
             menu.Items.Add(openSuggestion);
+            var apiChats = new ToolStripMenuItem("API sohbetinden yanıt hazırla");
+            menu.Items.Add(apiChats);
+            menu.Opening += delegate
+            {
+                while (apiChats.DropDownItems.Count > 0)
+                {
+                    var previous = apiChats.DropDownItems[0];
+                    apiChats.DropDownItems.RemoveAt(0);
+                    previous.Dispose();
+                }
+                var choices = lync.Choices().ToArray();
+                apiChats.Enabled = !busy && choices.Length > 0;
+                foreach (var choice in choices)
+                {
+                    string key = choice.Key;
+                    var item = apiChats.DropDownItems.Add(choice.Value.Replace("&", "&&"), null, delegate { OpenApiChat(key); });
+                    item.Enabled = choices.Count(c => c.Value == choice.Value) == 1;
+                }
+            };
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add("Tercihler…", null, delegate { OpenPreferences(); });
             menu.Items.Add("Çıkış", null, delegate { ExitThread(); });
@@ -241,7 +261,7 @@ namespace SkypeAssistant
             {
                 using (var dialog = new PreferencesForm(selfDisplayName, outlookAssembly, automaticSuggestions,
                     shortcut.Current, tone, shortcut.TrySet, () => { lync.Refresh(); return lync.Status; },
-                    () => lync.Read(SkypeCapture.ForegroundWindow(), false)) { Icon = appIcon })
+                    () => lync.ReadSelected(SkypeCapture.ForegroundWindow()), () => lync.HasOpenChats) { Icon = appIcon })
                 {
                     if (dialog.ShowDialog() != DialogResult.OK) return;
                     bool restart = selfDisplayName != dialog.DisplayName || outlookAssembly != dialog.AssemblyPath ||
@@ -285,10 +305,20 @@ namespace SkypeAssistant
             try
             {
                 IntPtr target = SkypeCapture.ForegroundWindow();
-                WatchReading observed = lync.Read(target, false);
-                var chat = observed != null && observed.Messages.Length > 0
-                    ? new ChatSnapshot(observed.Title, observed.Transcript)
-                    : await Task.Run(SkypeCapture.Bind(target, selfDisplayName));
+                WatchReading observed = lync.ReadSelected(target);
+                ChatSnapshot chat;
+                if (observed != null && observed.Messages.Length > 0)
+                    chat = new ChatSnapshot(observed.Title, observed.Transcript);
+                else
+                {
+                    try { chat = await Task.Run(SkypeCapture.Bind(target, selfDisplayName)); }
+                    catch (HistoryNotFoundException)
+                    {
+                        if (observed != null) throw new InvalidOperationException(LyncMessages.Waiting);
+                        if (lync.HasOpenChats) throw new InvalidOperationException(LyncMessages.SelectChat);
+                        throw;
+                    }
+                }
                 if (stopping) return;
                 string path = ConfiguredAssembly() ?? ChooseAssembly();
                 if (path == null || stopping) return;
@@ -296,6 +326,21 @@ namespace SkypeAssistant
             }
             catch (InvalidOperationException ex) { if (!stopping) Notify(ex.Message); }
             catch (Exception) { if (!stopping) Notify("İşlem tamamlanamadı. Skype sohbetini ve Outlook asistanı ayarlarını kontrol et."); }
+            finally { busy = false; }
+        }
+
+        private void OpenApiChat(string key)
+        {
+            if (busy || stopping) return;
+            busy = true;
+            try
+            {
+                WatchReading chat = lync.ReadChoice(key);
+                if (chat == null) { Notify("Seçtiğiniz API sohbeti kapandı."); return; }
+                if (chat.Messages.Length == 0) { Notify(LyncMessages.Waiting); return; }
+                string path = ConfiguredAssembly() ?? ChooseAssembly();
+                if (path != null && !stopping) ShowDraft(chat.Title, chat.Transcript, path, null);
+            }
             finally { busy = false; }
         }
 

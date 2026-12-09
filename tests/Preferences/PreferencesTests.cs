@@ -31,6 +31,11 @@ namespace SkypeAssistant
 
         private static void TestLiveMessages()
         {
+            Check(LyncMessages.MatchTitle("Deniz - Skype for Business Basic", new[] { "Ada", "Deniz" }) == 1,
+                "Match a peer without an SDK window handle");
+            Check(LyncMessages.MatchTitle("Deniz", new[] { "Deniz", "Deniz" }) < 0 &&
+                LyncMessages.MatchTitle("Deniz", new[] { "Deniz", (string)null }) < 0 &&
+                LyncMessages.MatchTitle("Deniz", new[] { "Denizhan" }) < 0, "Reject ambiguous or partial caption matches");
             var model = System.Reflection.Assembly.Load("Microsoft.Lync.Model, Version=15.0.0.0, Culture=neutral, PublicKeyToken=71e9bce111e9429c");
             Check(model.GetTypes().Any(t => t.FullName == "Microsoft.Lync.Model.LyncClient"), "Embedded Lync SDK and interop load");
             var live = new LiveTranscript();

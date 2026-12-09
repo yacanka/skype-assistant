@@ -115,7 +115,7 @@ namespace SkypeAssistant
             catch (Win32Exception) { return false; }
         }
 
-        private static IntPtr SingleOpenConversation()
+        internal static IntPtr SingleOpenConversation()
         {
             IntPtr found = IntPtr.Zero;
             bool complete = EnumWindows(delegate(IntPtr hwnd, IntPtr unused)
@@ -141,13 +141,19 @@ namespace SkypeAssistant
             return Bind(expectedWindow, selfDisplayName)();
         }
 
-        internal static string Diagnose(string selfDisplayName)
+        internal static string Diagnose(string selfDisplayName, string apiFallback = null)
         {
             string window = null;
             try
             {
                 ChatSnapshot chat = Bind(ForegroundWindow(), selfDisplayName, title => window = title, diagnosing: true)();
                 return "Skype sohbeti bulundu (" + chat.Title + "). Geçmiş okunabiliyor.";
+            }
+            catch (HistoryNotFoundException ex)
+            {
+                if (apiFallback != null)
+                    return "Lync API bağlı. Etkin pencere ile API sohbeti eşleştirilemedi. " + apiFallback;
+                return window == null ? ex.Message : "Skype penceresi bulundu (" + window + "). " + ex.Message;
             }
             catch (InvalidOperationException ex)
             {

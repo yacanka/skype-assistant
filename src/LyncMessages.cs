@@ -17,6 +17,7 @@ namespace SkypeAssistant
 
         private sealed class Chat
         {
+            internal string Title;
             internal readonly string Key = "sdk/" + Guid.NewGuid().ToString("N");
             internal readonly Dictionary<InstantMessageModality, EventHandler<MessageSentEventArgs>> Listeners =
                 new Dictionary<InstantMessageModality, EventHandler<MessageSentEventArgs>>();
@@ -31,6 +32,22 @@ namespace SkypeAssistant
         private bool disposed;
         private string state = "Bağlantı bekleniyor.";
         internal string Status { get { return "Lync API: " + state; } }
+        internal bool HasOpenChats { get { return chats.Count > 0; } }
+        internal const string Waiting = "Lync API bu konuşmayı dinliyor. Asistan açıldıktan sonra bu sohbete yeni bir yazılı ileti geldiğinde yeniden deneyin.";
+        internal const string SelectChat = "API sohbetini seçmek için bildirim alanındaki asistan simgesine sağ tıklayıp ‘API sohbetinden yanıt hazırla’ menüsünü açın.";
+
+        internal IEnumerable<KeyValuePair<string, string>> Choices()
+        {
+            return chats.Values.Where(c => c.Listeners.Count > 0 && !String.IsNullOrWhiteSpace(c.Title))
+                .Select(c => new KeyValuePair<string, string>(c.Key, c.Title)).OrderBy(p => p.Value).ToArray();
+        }
+
+        internal WatchReading ReadChoice(string key)
+        {
+            Refresh();
+            Chat chat = chats.Values.SingleOrDefault(c => c.Key == key);
+            return chat == null ? null : chat.Transcript.Read(key, chat.Title, IntPtr.Zero);
+        }
 
         internal void Refresh()
         {
@@ -88,15 +105,18 @@ namespace SkypeAssistant
         private void Subscribe(Conversation conversation, Chat chat)
         {
             var current = new HashSet<InstantMessageModality>();
+            var names = new List<string>();
             foreach (var participant in conversation.Participants)
             {
+                bool self = participant.IsSelf;
+                string name = self ? null : DisplayName(participant);
+                if (!self) names.Add(name ?? participant.Contact.Uri);
+                string author = self ? null : (name ?? "Katılımcı");
                 Modality channel;
                 if (!participant.Modalities.TryGetValue(ModalityTypes.InstantMessage, out channel)) continue;
                 var instant = (InstantMessageModality)channel;
                 current.Add(instant);
                 if (chat.Listeners.ContainsKey(instant)) continue;
-                bool self = participant.IsSelf;
-                string author = self ? null : (DisplayName(participant) ?? "Katılımcı");
                 EventHandler<MessageSentEventArgs> handler = delegate(object sender, MessageSentEventArgs args)
                 {
                     string body;
@@ -114,6 +134,7 @@ namespace SkypeAssistant
                 instant.InstantMessageReceived += handler;
                 chat.Listeners.Add(instant, handler);
             }
+            chat.Title = String.Join(", ", names);
             foreach (var old in chat.Listeners.Keys.Except(current).ToArray())
             {
                 old.InstantMessageReceived -= chat.Listeners[old];
@@ -127,6 +148,16 @@ namespace SkypeAssistant
             catch (LyncClientException) { return null; }
         }
 
+        internal WatchReading ReadSelected(IntPtr foreground)
+        {
+            if (SkypeCapture.IsConversationWindow(foreground)) return Read(foreground, false);
+            if (manager == null || chats.Count != 1 || foreground == IntPtr.Zero) return null;
+            IntPtr window = SkypeCapture.SingleOpenConversation();
+            if (window == IntPtr.Zero) return null;
+            WatchReading result = Read(window, true);
+            return SkypeCapture.ForegroundWindow() == foreground && SkypeCapture.SingleOpenConversation() == window ? result : null;
+        }
+
         internal WatchReading Read(IntPtr window, bool verifying)
         {
             if (manager == null || !SkypeCapture.IsConversationWindow(window) || !SkypeCapture.CanObserve(window, verifying))
@@ -134,28 +165,25 @@ namespace SkypeAssistant
             try
             {
                 string title = SkypeCapture.Caption(window);
-                var automation = LyncClient.GetAutomation();
                 var candidates = new List<Conversation>();
+                var unresolved = new List<Conversation>();
                 foreach (var conversation in manager.Conversations)
                 {
-                    var handle = automation.GetConversationWindow(conversation).Handle;
-                    if (handle != window && !(IsChild(window, handle) && IsWindowVisible(handle))) continue;
-                    candidates.Add(conversation);
+                    IntPtr handle;
+                    try { handle = LyncClient.GetAutomation().GetConversationWindow(conversation).Handle; }
+                    catch (Exception) { handle = IntPtr.Zero; }
+                    if (handle == window || (IsChild(window, handle) && IsWindowVisible(handle)))
+                        candidates.Add(conversation);
+                    else if (!IsChild(window, handle) && (!IsWindowVisible(handle) || !SkypeCapture.IsConversationWindow(handle)))
+                        unresolved.Add(conversation);
                 }
-                if (candidates.Count > 1)
+                if (unresolved.Count > 0 || candidates.Count > 1)
                 {
-                    // Some clients give every tab the same HWND. A group chat or
-                    // duplicate display name cannot uniquely identify a selected tab.
-                    var named = new List<Conversation>();
-                    foreach (var candidate in candidates)
-                    {
-                        var peers = candidate.Participants.Where(p => !p.IsSelf).ToArray();
-                        if (peers.Length != 1) return null;
-                        string name = DisplayName(peers[0]);
-                        if (String.IsNullOrWhiteSpace(name)) return null;
-                        if (SkypeCapture.CaptionMatchesTab(title, name)) named.Add(candidate);
-                    }
-                    candidates = named;
+                    candidates.AddRange(unresolved);
+                    string[] names = candidates.Select(c => chats.ContainsKey(c) ? chats[c].Title : null).ToArray();
+                    int selected = MatchTitle(title, names);
+                    if (selected < 0) return null;
+                    candidates = new List<Conversation> { candidates[selected] };
                 }
                 Chat match;
                 if (candidates.Count != 1 || !chats.TryGetValue(candidates[0], out match) || match.Listeners.Count == 0 ||
@@ -163,6 +191,19 @@ namespace SkypeAssistant
                 return match.Transcript.Read(match.Key, title, window);
             }
             catch (Exception) { return null; }
+        }
+
+        internal static int MatchTitle(string title, string[] names)
+        {
+            int selected = -1;
+            for (int i = 0; i < names.Length; i++)
+            {
+                if (String.IsNullOrWhiteSpace(names[i])) return -1;
+                if (!SkypeCapture.CaptionMatchesTab(title, names[i])) continue;
+                if (selected >= 0) return -1;
+                selected = i;
+            }
+            return selected;
         }
 
         private void Remove(Conversation conversation)

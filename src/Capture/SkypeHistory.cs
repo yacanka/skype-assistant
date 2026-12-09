@@ -5,6 +5,11 @@ using System.Windows.Automation;
 
 namespace SkypeAssistant
 {
+    internal sealed class HistoryNotFoundException : InvalidOperationException
+    {
+        internal HistoryNotFoundException(string detail) : base("Skype'ın etkin sohbet geçmişi tanınmadı." + detail) { }
+    }
+
     internal static class SkypeHistory
     {
         private static readonly string[] Rows = { "ChatDisplayRow", "ChatListViewItem", "TextItemSent", "TextItemReceived" };
@@ -81,7 +86,7 @@ namespace SkypeAssistant
             }
             string detail = diagnosing ? " Görünür denetimler: " +
                 (controls.Count == 0 ? "yok" : String.Join(", ", controls.Take(10))) + "." : "";
-            throw new InvalidOperationException("Skype'ın etkin sohbet geçmişi tanınmadı." + detail);
+            throw new HistoryNotFoundException(detail);
         }
 
         internal static string Read(AutomationElement history, string selfDisplayName, string peer)

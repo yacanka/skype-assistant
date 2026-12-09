@@ -24,7 +24,7 @@ namespace SkypeAssistant
         internal ReplyTone Tone { get { return (ReplyTone)tone.SelectedIndex; } }
 
         internal PreferencesForm(string name, string path, bool automaticSuggestions, Keys shortcut, ReplyTone replyTone,
-            Func<Keys, bool> setShortcut, Func<string> apiStatus = null, Func<WatchReading> activeApiChat = null)
+            Func<Keys, bool> setShortcut, Func<string> apiStatus = null, Func<WatchReading> activeApiChat = null, Func<bool> hasApiChats = null)
         {
             Text = "Skype Yanıt Asistanı – Tercihler";
             Font = SystemFonts.MessageBoxFont;
@@ -90,7 +90,8 @@ namespace SkypeAssistant
                         return;
                     }
                     string sender = DisplayName;
-                    string result = await Task.Run(() => SkypeCapture.Diagnose(sender));
+                    string fallback = hasApiChats != null && hasApiChats() ? LyncMessages.SelectChat : null;
+                    string result = await Task.Run(() => SkypeCapture.Diagnose(sender, fallback));
                     if (!IsDisposed) testStatus.Text = result;
                 }
                 catch (Exception)
