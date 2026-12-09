@@ -88,14 +88,14 @@ namespace SkypeAssistant
             catch (NotSupportedException) { return null; }
         }
 
-        private static bool CanObserve(IntPtr window, bool verifyingSuggestion)
+        internal static bool CanObserve(IntPtr window, bool verifyingSuggestion)
         {
             IntPtr foreground = ForegroundWindow();
             return IsWindowVisible(window) && !IsIconic(window) &&
                 (foreground == window || (verifyingSuggestion && !IsConversationWindow(foreground)));
         }
 
-        private static bool IsConversationWindow(IntPtr hwnd)
+        internal static bool IsConversationWindow(IntPtr hwnd)
         {
             if (hwnd == IntPtr.Zero)
                 return false;
@@ -411,7 +411,7 @@ namespace SkypeAssistant
             return value.ToString();
         }
 
-        private static string Caption(IntPtr hwnd)
+        internal static string Caption(IntPtr hwnd)
         {
             var value = new StringBuilder(512);
             int length = GetWindowText(hwnd, value, value.Capacity);

@@ -14,6 +14,9 @@
     <CodePage>65001</CodePage>
   </PropertyGroup>
   <ItemGroup>
+    <Reference Include="Microsoft.Lync.Model"><HintPath>lib\Lync\Microsoft.Lync.Model.dll</HintPath><Private>False</Private></Reference>
+    <Reference Include="Microsoft.Office.Uc"><HintPath>lib\Lync\Microsoft.Office.Uc.dll</HintPath><Private>False</Private></Reference>
+    <EmbeddedResource Include="lib\Lync\*.dll"><LogicalName>%(Filename)%(Extension)</LogicalName></EmbeddedResource>
     <Reference Include="System" />
     <Reference Include="System.Core" />
     <Reference Include="System.Configuration" />

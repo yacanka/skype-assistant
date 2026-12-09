@@ -7,8 +7,10 @@ $references = 'WindowsBase','UIAutomationClient','UIAutomationTypes' | ForEach-O
     '/reference:' + (Join-Path $runtime ("WPF\" + $_ + ".dll"))
 }
 $sources = (Get-ChildItem -File -Recurse (Join-Path $PSScriptRoot '..\..\src')).FullName
+$references += (Get-ChildItem (Join-Path $PSScriptRoot '..\..\lib\Lync\*.dll') | ForEach-Object { '/reference:' + $_.FullName })
+$resources = Get-ChildItem (Join-Path $PSScriptRoot '..\..\lib\Lync\*.dll') | ForEach-Object { '/resource:' + $_.FullName + ',' + $_.Name }
 try {
-    & (Join-Path $runtime 'csc.exe') /nologo /langversion:5 /platform:x64 /codepage:65001 /reference:System.Configuration.dll /main:SkypeAssistant.PreferencesTests "/out:$exe" @references @sources (Join-Path $PSScriptRoot 'PreferencesTests.cs')
+    & (Join-Path $runtime 'csc.exe') /nologo /langversion:5 /platform:x64 /codepage:65001 /reference:System.Configuration.dll /main:SkypeAssistant.PreferencesTests "/out:$exe" @references @resources @sources (Join-Path $PSScriptRoot 'PreferencesTests.cs')
     if ($LASTEXITCODE) { throw 'Preferences tests compilation failed.' }
     & $exe $PreviewPath
     if ($LASTEXITCODE) { throw 'Preferences tests failed.' }

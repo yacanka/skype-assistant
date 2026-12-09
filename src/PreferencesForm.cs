@@ -24,7 +24,7 @@ namespace SkypeAssistant
         internal ReplyTone Tone { get { return (ReplyTone)tone.SelectedIndex; } }
 
         internal PreferencesForm(string name, string path, bool automaticSuggestions, Keys shortcut, ReplyTone replyTone,
-            Func<Keys, bool> setShortcut)
+            Func<Keys, bool> setShortcut, Func<string> apiStatus = null, Func<WatchReading> activeApiChat = null)
         {
             Text = "Skype Yanıt Asistanı – Tercihler";
             Font = SystemFonts.MessageBoxFont;
@@ -81,6 +81,14 @@ namespace SkypeAssistant
                 {
                     await Task.Delay(3000);
                     if (IsDisposed) return;
+                    WatchReading apiChat = activeApiChat == null ? null : activeApiChat();
+                    if (apiChat != null)
+                    {
+                        testStatus.Text = "Lync API etkin sohbete bağlandı (" + apiChat.Title + "). " +
+                            (apiChat.Messages.Length == 0 ? "İlk yeni ileti bekleniyor." :
+                            "Bu oturumda okunabilen son ileti sayısı: " + apiChat.Messages.Length + ".");
+                        return;
+                    }
                     string sender = DisplayName;
                     string result = await Task.Run(() => SkypeCapture.Diagnose(sender));
                     if (!IsDisposed) testStatus.Text = result;
@@ -112,6 +120,12 @@ namespace SkypeAssistant
             AddRow(layout, "Kısayol", Flow(control, alt, shift, key));
             AddRow(layout, "Yanıt tonu", tone);
             AddFullRow(layout, automatic);
+            if (apiStatus != null)
+            {
+                var apiTest = new Button { Text = "Lync API bağlantısını test et", AutoSize = true };
+                apiTest.Click += delegate { testStatus.Text = apiStatus(); };
+                AddFullRow(layout, apiTest);
+            }
             AddFullRow(layout, test);
             AddFullRow(layout, testStatus);
             AddFullRow(layout, saveStatus);

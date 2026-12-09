@@ -13,6 +13,13 @@ namespace SkypeAssistant
         [STAThread]
         private static void Main()
         {
+            AppDomain.CurrentDomain.AssemblyResolve += LyncAssemblies.Resolve;
+            RunAssistant();
+        }
+
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+        private static void RunAssistant()
+        {
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             try
@@ -79,6 +86,7 @@ namespace SkypeAssistant
         private readonly System.Windows.Forms.Timer pollTimer = new System.Windows.Forms.Timer { Interval = 2000 };
         private readonly ToolStripMenuItem openSuggestion = new ToolStripMenuItem("Son otomatik öneriyi aç") { Enabled = false };
         private AutomaticReplies automatic;
+        private readonly LyncMessages lync = new LyncMessages();
         private WatchReading suggestedChat;
         private string suggestedReply;
         private string selfDisplayName = String.Empty;
@@ -121,11 +129,13 @@ namespace SkypeAssistant
             openSuggestion.Click += delegate { OpenSuggestion(); };
             pollTimer.Tick += async delegate
             {
+                lync.Refresh();
                 var monitor = automatic;
                 if (monitor != null) await monitor.PollAsync();
             };
             shortcut.Triggered += OnShortcut;
             RestartAutomatic();
+            pollTimer.Start();
             string startMessage = automaticSuggestions
                 ? "Otomatik öneriler yalnızca aktif Skype sohbetinde çalışır."
                 : "Skype sohbetini açıp " + ShortcutWindow.Label(shortcut.Current) + " tuşlarına bas.";
@@ -138,7 +148,6 @@ namespace SkypeAssistant
 
         private void RestartAutomatic()
         {
-            pollTimer.Stop();
             if (automatic != null) automatic.Dispose();
             automatic = null;
             ClearSuggestion();
@@ -147,7 +156,7 @@ namespace SkypeAssistant
             string displayName = selfDisplayName;
             ReplyTone requestTone = tone;
             automatic = new AutomaticReplies(
-                () => Task.Run(() => SkypeCapture.Observe(displayName)),
+                () => ReadActive(displayName),
                 (chat, token) =>
                 {
                     if (SkypeCapture.ForegroundWindow() != chat.Window)
@@ -166,8 +175,15 @@ namespace SkypeAssistant
                 },
                 ClearSuggestion,
                 message => tray.ShowBalloonTip(5000, "Otomatik öneri hazırlanamadı", message, ToolTipIcon.Warning),
-                expected => Task.Run(() => SkypeCapture.VerifySuggestion(expected, displayName)));
-            pollTimer.Start();
+                expected => expected.ConversationKey.StartsWith("sdk/", StringComparison.Ordinal)
+                    ? Task.FromResult(lync.Read(expected.Window, true))
+                    : Task.Run(() => SkypeCapture.VerifySuggestion(expected, displayName)));
+        }
+
+        private Task<WatchReading> ReadActive(string displayName)
+        {
+            WatchReading chat = lync.Read(SkypeCapture.ForegroundWindow(), false);
+            return chat == null ? Task.Run(() => SkypeCapture.Observe(displayName)) : Task.FromResult(chat);
         }
 
         private void ClearSuggestion()
@@ -224,7 +240,8 @@ namespace SkypeAssistant
             try
             {
                 using (var dialog = new PreferencesForm(selfDisplayName, outlookAssembly, automaticSuggestions,
-                    shortcut.Current, tone, shortcut.TrySet) { Icon = appIcon })
+                    shortcut.Current, tone, shortcut.TrySet, () => { lync.Refresh(); return lync.Status; },
+                    () => lync.Read(SkypeCapture.ForegroundWindow(), false)) { Icon = appIcon })
                 {
                     if (dialog.ShowDialog() != DialogResult.OK) return;
                     bool restart = selfDisplayName != dialog.DisplayName || outlookAssembly != dialog.AssemblyPath ||
@@ -268,8 +285,10 @@ namespace SkypeAssistant
             try
             {
                 IntPtr target = SkypeCapture.ForegroundWindow();
-                Func<ChatSnapshot> read = SkypeCapture.Bind(target, selfDisplayName);
-                var chat = await Task.Run(read);
+                WatchReading observed = lync.Read(target, false);
+                var chat = observed != null && observed.Messages.Length > 0
+                    ? new ChatSnapshot(observed.Title, observed.Transcript)
+                    : await Task.Run(SkypeCapture.Bind(target, selfDisplayName));
                 if (stopping) return;
                 string path = ConfiguredAssembly() ?? ChooseAssembly();
                 if (path == null || stopping) return;
@@ -302,6 +321,7 @@ namespace SkypeAssistant
                 stopping = true;
                 RestartAutomatic();
                 pollTimer.Dispose();
+                lync.Dispose();
                 if (preview != null) preview.Close();
                 tray.Visible = false;
                 tray.Dispose();
