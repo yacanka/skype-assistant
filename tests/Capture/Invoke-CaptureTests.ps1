@@ -18,6 +18,8 @@ try {
         # The fixture uses the Skype for Business process name and a native conversation window.
         & (Join-Path $runtime 'csc.exe') /nologo /langversion:5 /platform:x64 /codepage:65001 /r:System.Xaml.dll "/out:$shortcut" @references @sources (Join-Path $PSScriptRoot 'ShortcutWindowTests.cs')
         if ($LASTEXITCODE) { throw 'Shortcut window tests compilation failed.' }
+        & $shortcut --tab-host
+        if ($LASTEXITCODE) { throw 'Tab host window tests failed.' }
         & $shortcut
         if ($LASTEXITCODE) { throw 'Shortcut window tests failed.' }
     }

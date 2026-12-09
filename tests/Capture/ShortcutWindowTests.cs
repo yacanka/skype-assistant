@@ -11,7 +11,6 @@ namespace SkypeAssistant
 {
     internal static class ShortcutWindowTests
     {
-        private const string ConversationClass = "LyncConversationWindowClass";
         private static readonly WindowProcedure DefaultProcedure = DefWindowProc;
 
         private delegate IntPtr WindowProcedure(IntPtr window, uint message, IntPtr wParam, IntPtr lParam);
@@ -48,11 +47,11 @@ namespace SkypeAssistant
         [DllImport("user32.dll")]
         private static extern bool SetForegroundWindow(IntPtr window);
 
-        private static IntPtr CreateConversation(string title, IntPtr instance)
+        private static IntPtr CreateConversation(string windowClass, string title, IntPtr instance)
         {
             const int noActivate = 0x08000000;
             const int overlappedWindow = 0x00CF0000;
-            IntPtr window = CreateWindowEx(noActivate, ConversationClass, title, overlappedWindow,
+            IntPtr window = CreateWindowEx(noActivate, windowClass, title, overlappedWindow,
                 30, 30, 350, 240, IntPtr.Zero, IntPtr.Zero, instance, IntPtr.Zero);
             if (window == IntPtr.Zero)
                 throw new Exception("Could not open the Win32 conversation fixture.");
@@ -60,20 +59,22 @@ namespace SkypeAssistant
         }
 
         [STAThread]
-        public static int Main()
+        public static int Main(string[] args)
         {
             IntPtr instance = GetModuleHandle(null);
-            var windowClass = new WindowClass { Instance = instance, ClassName = ConversationClass, Procedure = DefaultProcedure };
+            bool tabHost = args.Length > 0 && args[0] == "--tab-host";
+            string kind = tabHost ? "LyncTabFrameHostWindowClass" : "LyncConversationWindowClass";
+            var windowClass = new WindowClass { Instance = instance, ClassName = kind, Procedure = DefaultProcedure };
             if (RegisterClass(ref windowClass) == 0)
                 throw new Exception("Could not register the Win32 conversation class.");
 
-            IntPtr chat = CreateConversation("Deniz", instance);
+            IntPtr chat = CreateConversation(kind, "Deniz", instance);
             const int showWithoutActivation = 4;
             ShowWindow(chat, showWithoutActivation);
             var foregroundWindow = new Window { Title = "Foreground fixture", Width = 180, Height = 120 };
             foregroundWindow.Show();
             foregroundWindow.Activate();
-            IntPtr secondChat = CreateConversation("Ece", instance);
+            IntPtr secondChat = CreateConversation(kind, "Ece", instance);
             try
             {
                 var parameters = new HwndSourceParameters("Conversation content", 300, 170)
@@ -114,11 +115,37 @@ namespace SkypeAssistant
                             if (!diagnosis.Contains("Deniz") || !diagnosis.Contains("Geçmiş okunabiliyor") || diagnosis.Contains("Merhaba"))
                                 throw new Exception("Diagnosis should show the detected title and result only: " + diagnosis);
 
+                            if (tabHost)
+                            {
+                                dispatcher.Invoke(new Action(delegate { history.Items.Clear(); history.UpdateLayout(); }));
+                                Reject(delegate { SkypeCapture.Read(foreground); }, "okunabilir bir yazılı ileti bulunamadı");
+                                TabControl tabs = null;
+                                dispatcher.Invoke(new Action(delegate
+                                {
+                                    history.Items.Add(row);
+                                    content.RootVisual = null;
+                                    tabs = new TabControl();
+                                    tabs.Items.Add(new TabItem { Header = "Deniz", Content = history });
+                                    tabs.SelectedIndex = 0;
+                                    content.RootVisual = tabs;
+                                    tabs.UpdateLayout();
+                                }));
+                                if (SkypeCapture.Read(foreground).Transcript != "Ben: Merhaba")
+                                    throw new Exception("The selected standard tab should identify the conversation.");
+                                dispatcher.Invoke(new Action(delegate { tabs.Items.Add(new TabItem { Header = "Ece" }); tabs.UpdateLayout(); }));
+                                Reject(delegate { SkypeCapture.Read(foreground); }, "birden fazla sekme");
+                                if (!SkypeCapture.Diagnose(null).Contains("Geçmiş okunabiliyor"))
+                                    throw new Exception("Diagnostics should recognize the selected tab with another tab open.");
+                                return;
+                            }
+
                             dispatcher.Invoke(new Action(delegate { ShowWindow(secondChat, showWithoutActivation); }));
                             Reject(delegate { read(); }, "konuşma değişti");
                             Reject(delegate { SkypeCapture.Read(foreground); }, "tek bir");
 
                             dispatcher.Invoke(new Action(delegate { SetForegroundWindow(chat); }));
+                            if (SkypeCapture.ForegroundWindow() != chat)
+                                throw new Exception("Windows did not activate the conversation fixture.");
                             WatchReading active = SkypeCapture.Observe(null);
                             if (active == null || active.Window != chat || active.Transcript != "Ben: Merhaba")
                                 throw new Exception("Automatic capture must read the foreground conversation with another chat open.");
@@ -129,6 +156,7 @@ namespace SkypeAssistant
                             WatchReading verified = SkypeCapture.VerifySuggestion(active, null);
                             if (verified == null || verified.ConversationKey != active.ConversationKey)
                                 throw new Exception("An explicit click can verify the previously published conversation.");
+
                         }
                         catch (Exception ex) { failure = ex; }
                         finally { dispatcher.BeginInvokeShutdown(DispatcherPriority.Normal); }
@@ -142,7 +170,8 @@ namespace SkypeAssistant
                         return 1;
                     }
                 }
-                Console.WriteLine("Shortcut discovery, diagnostics, foreground-only capture and explicit verification passed.");
+                Console.WriteLine(tabHost ? "Tab host with no tab items, empty conversation and standard tabs passed." :
+                    "Shortcut discovery, diagnostics, foreground-only capture and explicit verification passed.");
                 return 0;
             }
             finally

@@ -52,6 +52,7 @@ namespace SkypeAssistant
             Reject(delegate { new TranscriptTail().AddEarlier("x", "Deniz\nBen", false, null); }, "gönderenini");
             Reject(delegate { new TranscriptTail().Finish(); }, "bulunamadı");
             Check(SkypeCapture.CaptionMatchesTab("Ozan - Skype Kurumsal", "Ozan"), "Matching tab");
+            Check(SkypeCapture.CaptionMatchesTab("Ozan - Skype for Business Basic", "Ozan"), "Basic edition caption");
             Check(!SkypeCapture.CaptionMatchesTab("Ozan - Skype Kurumsal", "Ece"), "Cross-tab title mismatch");
             Check(!SkypeCapture.CaptionMatchesTab("Ecehan", "Ece"), "Partial title mismatch");
             Reject(delegate { SkypeCapture.Read(IntPtr.Zero); }, "ön planda");

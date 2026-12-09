@@ -146,7 +146,7 @@ namespace SkypeAssistant
             string window = null;
             try
             {
-                ChatSnapshot chat = Bind(ForegroundWindow(), selfDisplayName, title => window = title)();
+                ChatSnapshot chat = Bind(ForegroundWindow(), selfDisplayName, title => window = title, diagnosing: true)();
                 return "Skype sohbeti bulundu (" + chat.Title + "). Geçmiş okunabiliyor.";
             }
             catch (InvalidOperationException ex)
@@ -159,7 +159,7 @@ namespace SkypeAssistant
             }
         }
 
-        internal static Func<ChatSnapshot> Bind(IntPtr expectedWindow, string selfDisplayName, Action<string> foundWindow = null)
+        internal static Func<ChatSnapshot> Bind(IntPtr expectedWindow, string selfDisplayName, Action<string> foundWindow = null, bool diagnosing = false)
         {
             if (expectedWindow == IntPtr.Zero)
                 throw new InvalidOperationException("Kısayola, okumak istediğiniz Skype konuşması ön plandayken basın.");
@@ -184,7 +184,7 @@ namespace SkypeAssistant
             {
                 if (!stillSelected())
                     throw Changed();
-                return Locate(target, !discover, discover);
+                return Locate(target, !discover, discover && !diagnosing);
             };
             Source bound = WithAccessibleWindow(locate);
             bound.History = null;
@@ -258,38 +258,36 @@ namespace SkypeAssistant
                     return true;
                 }, IntPtr.Zero);
                 if (frames.Count > 1)
-                    throw AmbiguousTab();
-                AutomationElement tab = SelectedTab(root, singleTabOnly);
+                    throw new InvalidOperationException("Skype birden fazla görünür konuşma bölmesi bildiriyor. İstediğiniz sohbeti ayrı pencerede açın.");
                 if (frames.Count == 1)
                 {
                     frame = frames[0];
                     string frameTitle = Caption(frame);
-                    if (!String.IsNullOrWhiteSpace(frameTitle))
+                    if (HasConversationTitle(frameTitle))
                         title = frameTitle;
                 }
-                else if (tab == null)
-                    throw AmbiguousTab();
 
+                AutomationElement tab = SelectedTab(root, singleTabOnly, title);
                 if (tab != null)
                 {
                     tabId = Identity(tab);
                     string tabTitle = TabTitle(tab);
-                    if (!CaptionMatchesTab(title, tabTitle))
-                        throw AmbiguousTab();
+                    if (HasConversationTitle(title) && !CaptionMatchesTab(title, tabTitle))
+                        throw new InvalidOperationException("Skype pencere başlığı ile seçili sekmenin adı uyuşmuyor. İstediğiniz sekmeyi öne getirip yeniden deneyin.");
                     title = tabTitle;
                 }
             }
-            if (String.IsNullOrWhiteSpace(title) || title == "Skype for Business" || title == "Skype Kurumsal")
-                throw AmbiguousTab();
+            if (!HasConversationTitle(title))
+                throw new InvalidOperationException("Skype, açık konuşma için bir ad bildirmedi. İstediğiniz konuşmayı öne getirip yeniden deneyin.");
             AutomationElement chat = frame == expected ? root : AutomationElement.FromHandle(frame);
             AutomationElement history = SkypeHistory.Locate(chat, pid);
-            string peer = IdentifyPeer(chat, title);
+            string peer = IdentifyPeer(chat, title, windowClass == TabHostClass && tabId.Length == 0 && frame == expected);
             if (requireForeground && ForegroundWindow() != expected)
                 throw AmbiguousTab();
             return new Source { Pid = pid, Frame = frame, History = history, Title = title, Peer = peer, TabId = tabId, HistoryId = Identity(history) };
         }
 
-        private static string IdentifyPeer(AutomationElement chat, string title)
+        private static string IdentifyPeer(AutomationElement chat, string title, bool relyingOnHostCaption)
         {
             var names = new HashSet<string>(StringComparer.Ordinal);
             foreach (AutomationElement label in chat.FindAll(TreeScope.Descendants, Marker("DisplayNameLabelID", "PrimaryContextualContactName")))
@@ -301,24 +299,35 @@ namespace SkypeAssistant
             if (names.Count != 1)
                 return null;
             string peer = names.First();
+            if (relyingOnHostCaption && !CaptionMatchesTab(title, peer))
+                throw new InvalidOperationException("Skype pencere başlığı ile görüşmedeki kişi adı uyuşmuyor. İstediğiniz konuşmayı öne getirip yeniden deneyin.");
             return CaptionMatchesTab(title, peer) ? peer : null;
         }
 
-        private static AutomationElement SelectedTab(AutomationElement host, bool singleTabOnly)
+        private static AutomationElement SelectedTab(AutomationElement host, bool singleTabOnly, string caption)
         {
             AutomationElement selected = null;
-            bool foundSelectionPattern = false;
             AutomationElementCollection tabs = host.FindAll(TreeScope.Descendants, Marker("idTablistViewItem", "TabListItem"));
-            if (singleTabOnly && tabs.Count != 1)
-                throw AmbiguousTab();
+            if (tabs.Count == 0)
+                tabs = host.FindAll(TreeScope.Descendants,
+                    new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.TabItem));
+            if (singleTabOnly && tabs.Count > 1)
+                throw new InvalidOperationException("Skype penceresinde birden fazla sekme var. İstediğiniz konuşmayı öne getirip kısayola basın.");
+            // Some providers expose the active history directly under the host.
+            // Locate still requires a conversation title and exactly one visible history.
+            if (tabs.Count == 0)
+                return null;
+            var unconfirmed = new List<AutomationElement>();
             foreach (AutomationElement tab in tabs)
             {
                 if (tab.Current.IsOffscreen)
                     continue;
                 object raw;
                 if (!tab.TryGetCurrentPattern(SelectionItemPattern.Pattern, out raw))
+                {
+                    unconfirmed.Add(tab);
                     continue;
-                foundSelectionPattern = true;
+                }
                 if (((SelectionItemPattern)raw).Current.IsSelected)
                 {
                     if (selected != null)
@@ -326,8 +335,18 @@ namespace SkypeAssistant
                     selected = tab;
                 }
             }
-            if (foundSelectionPattern && selected == null)
-                throw AmbiguousTab();
+            if (selected != null)
+                return selected;
+            foreach (AutomationElement tab in unconfirmed)
+            {
+                if (!CaptionMatchesTab(caption, TabTitle(tab)))
+                    continue;
+                if (selected != null)
+                    throw AmbiguousTab();
+                selected = tab;
+            }
+            if (selected == null)
+                throw new InvalidOperationException("Skype hangi sohbet sekmesinin seçili olduğunu bildirmedi. İstediğiniz sohbeti ayrı pencerede açın.");
             return selected;
         }
 
@@ -342,11 +361,18 @@ namespace SkypeAssistant
             return title.Trim();
         }
 
+        private static readonly string[] ProductTitles = { "Skype for Business", "Skype for Business Basic", "Skype Kurumsal", "Skype Kurumsal Basic", "Skype Kurumsal Temel" };
+
+        private static bool HasConversationTitle(string title)
+        {
+            return !String.IsNullOrWhiteSpace(title) && !ProductTitles.Contains(title, StringComparer.OrdinalIgnoreCase);
+        }
+
         internal static bool CaptionMatchesTab(string caption, string tab)
         {
             if (String.IsNullOrWhiteSpace(tab))
                 return false;
-            return caption == tab || caption == tab + " - Skype for Business" || caption == tab + " - Skype Kurumsal";
+            return caption == tab || ProductTitles.Any(product => caption == tab + " - " + product);
         }
 
         internal static Condition Marker(params string[] names)
