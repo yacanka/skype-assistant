@@ -196,16 +196,20 @@ namespace SkypeAssistant
             {
                 if (!VisibleConversation(window)) throw Changed();
                 Source before = Locate(window, false, preview: true);
-                string text;
-                if (before.PreviewText) text = SkypeHistory.VisibleText(before.History);
-                else
-                {
-                    try { text = SkypeHistory.Read(before.History, selfDisplayName, before.Peer); }
-                    catch (InvalidOperationException) { text = SkypeHistory.VisibleText(before.History); }
-                }
+                ChatSnapshot result = ReadSnapshot(before, selfDisplayName, allowIncompleteRows: true);
                 if (!before.Matches(Locate(window, false, preview: true)) || !VisibleConversation(window)) throw Changed();
-                return new ChatSnapshot(before.Title, text);
+                return result;
             });
+        }
+
+        private static ChatSnapshot ReadSnapshot(Source source, string selfDisplayName, bool allowIncompleteRows = false)
+        {
+            if (!source.PreviewText)
+            {
+                try { return new ChatSnapshot(source.Title, SkypeHistory.Read(source.History, selfDisplayName, source.Peer)); }
+                catch (InvalidOperationException) { if (!allowIncompleteRows) throw; }
+            }
+            return new ChatSnapshot(source.Title, SkypeHistory.VisibleText(source.History), needsReview: true);
         }
 
         internal static string Diagnose(string selfDisplayName, string apiFallback = null)
@@ -214,13 +218,12 @@ namespace SkypeAssistant
             try
             {
                 ChatSnapshot chat = Bind(ForegroundWindow(), selfDisplayName, title => window = title, diagnosing: true)();
-                return "Skype sohbeti bulundu (" + chat.Title + "). Geçmiş okunabiliyor.";
+                return "Skype sohbeti bulundu (" + chat.Title + "). " +
+                    (chat.NeedsReview ? "Penceredeki görünür metin önizlenebiliyor." : "Geçmiş okunabiliyor.");
             }
-            catch (HistoryNotFoundException ex)
+            catch (VisibleTextUnavailableException ex)
             {
-                if (apiFallback != null)
-                    return "Lync API bağlı. Etkin pencere ile API sohbeti eşleştirilemedi. " + apiFallback;
-                return window == null ? ex.Message : "Skype penceresi bulundu (" + window + "). " + ex.Message;
+                return ex.Message + (apiFallback == null ? "" : " " + apiFallback);
             }
             catch (InvalidOperationException ex)
             {
@@ -257,7 +260,7 @@ namespace SkypeAssistant
             {
                 if (!stillSelected())
                     throw Changed();
-                return Locate(target, !discover, discover && !diagnosing, diagnosing);
+                return Locate(target, !discover, discover && !diagnosing, diagnosing, allowVisibleText: true);
             };
             Source bound = WithAccessibleWindow(locate);
             bound.History = null;
@@ -268,11 +271,11 @@ namespace SkypeAssistant
                     Source before = locate();
                     if (!bound.Matches(before))
                         throw Changed();
-                    string text = SkypeHistory.Read(before.History, selfDisplayName, before.Peer);
+                    var result = ReadSnapshot(before, selfDisplayName);
                     Source after = locate();
                     if (!before.Matches(after) || !stillSelected())
                         throw Changed();
-                    return new ChatSnapshot(before.Title, text);
+                    return result;
                 });
             };
         }
@@ -298,7 +301,8 @@ namespace SkypeAssistant
             }
         }
 
-        private static Source Locate(IntPtr expected, bool requireForeground, bool singleTabOnly = false, bool diagnosing = false, bool preview = false)
+        private static Source Locate(IntPtr expected, bool requireForeground, bool singleTabOnly = false, bool diagnosing = false,
+            bool preview = false, bool allowVisibleText = false)
         {
             if (expected == IntPtr.Zero || (requireForeground && ForegroundWindow() != expected))
                 throw new InvalidOperationException("Kısayola, okumak istediğiniz Skype konuşması ön plandayken basın.");
@@ -355,7 +359,7 @@ namespace SkypeAssistant
             AutomationElement chat = frame == expected ? root : AutomationElement.FromHandle(frame);
             AutomationElement history;
             try { history = SkypeHistory.Locate(chat, pid, diagnosing: diagnosing); }
-            catch (HistoryNotFoundException) { if (!preview) throw; history = chat; }
+            catch (HistoryNotFoundException) { if (!preview && !allowVisibleText) throw; history = chat; }
             string peer = IdentifyPeer(chat, title, windowClass == TabHostClass && tabId.Length == 0 && frame == expected);
             if (requireForeground && ForegroundWindow() != expected)
                 throw AmbiguousTab();

@@ -83,14 +83,29 @@ namespace SkypeAssistant
                     await Task.Delay(3000);
                     if (IsDisposed) return;
                     WatchReading apiChat = activeApiChat == null ? null : activeApiChat();
-                    if (apiChat != null)
+                    string sender = DisplayName;
+                    if (apiChat != null && apiChat.Messages.Length > 0)
                     {
                         testStatus.Text = "Lync API etkin sohbete bağlandı (" + apiChat.Title + "). " +
-                            (apiChat.Messages.Length == 0 ? "İlk yeni ileti bekleniyor." :
-                            "Bu oturumda okunabilen son ileti sayısı: " + apiChat.Messages.Length + ".");
+                            "Bu oturumda okunabilen son ileti sayısı: " + apiChat.Messages.Length + ".";
                         return;
                     }
-                    string sender = DisplayName;
+                    if (apiChat != null)
+                    {
+                        string resultText;
+                        try
+                        {
+                            var history = await Task.Run(() => SkypeCapture.ReadVisibleHistory(apiChat.Window, sender));
+                            if (IsDisposed) return;
+                            var after = activeApiChat();
+                            resultText = after == null || after.ConversationKey != apiChat.ConversationKey || after.Window != apiChat.Window
+                                ? "Test sırasında etkin sohbet değişti."
+                                : history.NeedsReview ? "Penceredeki görünür metin önizlenebiliyor." : "Geçmiş okunabiliyor.";
+                        }
+                        catch (InvalidOperationException ex) { resultText = ex.Message; }
+                        if (!IsDisposed) testStatus.Text = "Lync API bağlı. " + resultText;
+                        return;
+                    }
                     string fallback = hasApiChats != null && hasApiChats() ? LyncMessages.SelectChat : null;
                     string result = await Task.Run(() => SkypeCapture.Diagnose(sender, fallback));
                     if (!IsDisposed) testStatus.Text = result;

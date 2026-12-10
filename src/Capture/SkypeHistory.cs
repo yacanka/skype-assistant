@@ -10,6 +10,12 @@ namespace SkypeAssistant
         internal HistoryNotFoundException(string detail) : base("Skype'ın etkin sohbet geçmişi tanınmadı." + detail) { }
     }
 
+    internal sealed class VisibleTextUnavailableException : InvalidOperationException
+    {
+        internal VisibleTextUnavailableException(string rootClass, int visited)
+            : base(String.Format("Skype görünür sohbet metni sunmadı. İncelenen öğe: {0}. Kök denetim: {1}.", visited, rootClass)) { }
+    }
+
     internal static class SkypeHistory
     {
         private static readonly string[] Rows = { "ChatDisplayRow", "ChatListViewItem", "TextItemSent", "TextItemReceived" };
@@ -98,15 +104,18 @@ namespace SkypeAssistant
         internal static string VisibleText(AutomationElement root)
         {
             var lines = new List<string>();
-            CollectText(root, root.Current.ProcessId, lines);
-            if (lines.Count == 0) throw new InvalidOperationException("Sohbet bulundu ancak Skype görünür metni erişilebilirlik arayüzüne sunmadı.");
+            int visited = 0;
+            CollectText(root, root.Current.ProcessId, lines, false, ref visited);
+            if (lines.Count == 0) throw new VisibleTextUnavailableException(root.Current.ClassName, visited);
             return String.Join("\r\n", lines);
         }
 
-        private static void CollectText(AutomationElement node, int pid, List<string> lines)
+        private static void CollectText(AutomationElement node, int pid, List<string> lines, bool inNetList, ref int visited)
         {
+            visited++;
             var info = node.Current;
             var type = info.ControlType;
+            inNetList |= info.ClassName == "NetUIListView";
             if (info.ProcessId != pid || info.IsOffscreen || info.IsPassword ||
                 type == ControlType.Button || type == ControlType.ToolBar ||
                 type == ControlType.Menu || info.AutomationId == "idTablistViewItem" || info.ClassName == "TabListItem") return;
@@ -132,10 +141,12 @@ namespace SkypeAssistant
                 return;
             }
             int count = lines.Count;
-            var walker = TreeWalker.ControlViewWalker;
+            // Office providers can expose text leaves only in the raw accessibility tree.
+            var walker = TreeWalker.RawViewWalker;
             for (var child = walker.GetFirstChild(node); child != null; child = walker.GetNextSibling(child))
-                CollectText(child, pid, lines);
-            if (count == lines.Count && type == ControlType.ListItem && Visible(node) && !String.IsNullOrWhiteSpace(info.Name))
+                CollectText(child, pid, lines, inNetList, ref visited);
+            if (count == lines.Count && (type == ControlType.ListItem || (inNetList && type == ControlType.DataItem)) &&
+                Visible(node) && !String.IsNullOrWhiteSpace(info.Name))
                 lines.Add(info.Name);
         }
 

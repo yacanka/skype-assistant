@@ -297,14 +297,21 @@ namespace SkypeAssistant
                 else
                 {
                     try { chat = await Task.Run(SkypeCapture.Bind(target, selfDisplayName)); }
-                    catch (HistoryNotFoundException)
+                    catch (VisibleTextUnavailableException ex)
                     {
-                        if (observed != null) throw new InvalidOperationException(LyncMessages.Waiting);
-                        if (lync.HasOpenChats) throw new InvalidOperationException(LyncMessages.SelectChat);
-                        throw;
+                        string hint = observed != null ? LyncMessages.Waiting : lync.HasOpenChats ? LyncMessages.SelectChat : "";
+                        throw new InvalidOperationException((ex.Message + " " + hint).TrimEnd(), ex);
                     }
                 }
                 if (stopping) return;
+                if (chat.NeedsReview)
+                {
+                    using (var review = new ConversationHistoryForm(chat.Title, () => Task.FromResult(chat.Transcript)))
+                    {
+                        if (review.ShowDialog() != DialogResult.OK || stopping) return;
+                        chat = new ChatSnapshot(chat.Title, review.Transcript);
+                    }
+                }
                 string path = ConfiguredAssembly() ?? ChooseAssembly();
                 if (path == null || stopping) return;
                 ShowDraft(chat.Title, chat.Transcript, path, null);

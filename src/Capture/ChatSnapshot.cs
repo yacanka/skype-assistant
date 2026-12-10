@@ -7,11 +7,13 @@ namespace SkypeAssistant
     {
         internal readonly string Title;
         internal readonly string Transcript;
+        internal readonly bool NeedsReview;
 
-        internal ChatSnapshot(string title, string transcript)
+        internal ChatSnapshot(string title, string transcript, bool needsReview = false)
         {
             Title = title;
             Transcript = transcript;
+            NeedsReview = needsReview;
         }
     }
 

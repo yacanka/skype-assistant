@@ -120,6 +120,22 @@ namespace SkypeAssistant
 
                             if (tabHost)
                             {
+                                dispatcher.Invoke(new Action(delegate
+                                {
+                                    var plainPane = new StackPanel();
+                                    plainPane.Children.Add(new TextBlock { Text = "Önceki görüşme" });
+                                    plainPane.Children.Add(new TextBox { Text = "DRAFT-SENTINEL" });
+                                    content.RootVisual = plainPane;
+                                    plainPane.UpdateLayout();
+                                }));
+                                var shortcutPreview = SkypeCapture.Bind(foreground, null)();
+                                if (!shortcutPreview.NeedsReview || !shortcutPreview.Transcript.Contains("Önceki görüşme") ||
+                                    shortcutPreview.Transcript.Contains("DRAFT-SENTINEL"))
+                                    throw new Exception("Shortcut must preview unmarked history and exclude the draft editor.");
+                                string plainDiagnosis = SkypeCapture.Diagnose(null);
+                                if (!plainDiagnosis.Contains("görünür metin") || plainDiagnosis.Contains("Önceki görüşme"))
+                                    throw new Exception("Diagnostics must exercise the same visible-text fallback.");
+                                dispatcher.Invoke(new Action(delegate { content.RootVisual = history; history.UpdateLayout(); }));
                                 dispatcher.Invoke(new Action(delegate { history.Items.Clear(); history.UpdateLayout(); }));
                                 Reject(delegate { SkypeCapture.Read(foreground); }, "okunabilir bir yazılı ileti bulunamadı");
                                 TabControl tabs = null;
