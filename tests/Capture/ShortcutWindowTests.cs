@@ -120,6 +120,11 @@ namespace SkypeAssistant
 
                             if (tabHost)
                             {
+                                dispatcher.Invoke(new Action(delegate { ShowWindow(secondChat, showWithoutActivation); }));
+                                var choices = SkypeCapture.VisibleConversationWindows();
+                                if (!choices.Contains(chat) || !choices.Contains(secondChat) || choices.Contains(foreground))
+                                    throw new Exception("The manual history picker must offer both background Skype windows.");
+                                dispatcher.Invoke(new Action(delegate { ShowWindow(secondChat, 0); }));
                                 dispatcher.Invoke(new Action(delegate
                                 {
                                     var plainPane = new StackPanel();

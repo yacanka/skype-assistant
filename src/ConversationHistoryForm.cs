@@ -11,6 +11,34 @@ namespace SkypeAssistant
             ScrollBars = ScrollBars.Vertical, MaxLength = 0, AccessibleName = "Yanıtta kullanılacak sohbet geçmişi" };
         internal string Transcript { get { return text.Text.Trim(); } }
 
+        internal static IntPtr ChooseWindow(Form owner)
+        {
+            var windows = SkypeCapture.VisibleConversationWindows();
+            if (windows.Count == 0)
+                throw new InvalidOperationException("Görünür Skype konuşma penceresi bulunamadı. Sohbet penceresini açıp yeniden deneyin.");
+            using (var picker = new Form { Text = "Geçmişi okunacak Skype penceresi", StartPosition = FormStartPosition.CenterParent,
+                Font = SystemFonts.MessageBoxFont, ClientSize = new Size(480, 210) })
+            {
+                var list = new ListBox { Dock = DockStyle.Fill, AccessibleName = "Açık Skype pencereleri" };
+                var captions = windows.ConvertAll(SkypeCapture.Caption);
+                foreach (string caption in captions)
+                    list.Items.Add(String.IsNullOrWhiteSpace(caption) ? "(Başlıksız Skype penceresi)" : caption);
+                var read = new Button { Text = "Geçmişi oku", Dock = DockStyle.Bottom, DialogResult = DialogResult.OK, Enabled = false };
+                list.SelectedIndexChanged += delegate { read.Enabled = list.SelectedIndex >= 0; };
+                if (windows.Count == 1) list.SelectedIndex = 0;
+                picker.Controls.Add(list);
+                picker.Controls.Add(read);
+                picker.Controls.Add(new Label { Dock = DockStyle.Top, AutoSize = true,
+                    Text = "İstediğiniz sohbetin açık olduğu pencereyi seçin." });
+                picker.AcceptButton = read;
+                if (picker.ShowDialog(owner) != DialogResult.OK || list.SelectedIndex < 0) return IntPtr.Zero;
+                IntPtr selected = windows[list.SelectedIndex];
+                if (!SkypeCapture.VisibleConversation(selected) || SkypeCapture.Caption(selected) != captions[list.SelectedIndex])
+                    throw new InvalidOperationException("Seçtiğiniz Skype penceresi değişti. Yeniden deneyin.");
+                return selected;
+            }
+        }
+
         internal ConversationHistoryForm(string title, Func<Task<string>> load)
         {
             Text = "Sohbet geçmişi – " + title;

@@ -342,11 +342,16 @@ namespace SkypeAssistant
         private async Task<string> ReadHistoryAsync(string key)
         {
             IntPtr window = lync.HistoryWindow(key, selectTab: true);
+            bool manual = window == IntPtr.Zero;
+            if (manual)
+                window = ConversationHistoryForm.ChooseWindow(Form.ActiveForm);
             if (window == IntPtr.Zero)
-                throw new InvalidOperationException("Seçilen sohbet görünür bir Skype penceresiyle eşleştirilemedi.");
+                throw new InvalidOperationException("Geçmişi okumak için bir Skype penceresi seçin.");
+            string caption = SkypeCapture.Caption(window);
             string name = selfDisplayName;
             var history = await Task.Run(() => SkypeCapture.ReadVisibleHistory(window, name));
-            if (stopping || lync.HistoryWindow(key) != window)
+            if (stopping || (manual ? !SkypeCapture.VisibleConversation(window) || SkypeCapture.Caption(window) != caption
+                                    : lync.HistoryWindow(key) != window))
                 throw new InvalidOperationException("Geçmiş okunurken Skype konuşması değişti.");
             return history.Transcript;
         }

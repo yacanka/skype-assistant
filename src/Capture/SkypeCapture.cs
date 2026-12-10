@@ -137,20 +137,25 @@ namespace SkypeAssistant
             return IsConversationWindow(window) && IsWindowVisible(window) && !IsIconic(window);
         }
 
-        internal static IntPtr FindHistoryWindow(IntPtr sdkHandle, string uniquePeer, bool selectTab)
+        internal static List<IntPtr> VisibleConversationWindows()
         {
-            // Keep a conversation frame supplied by the SDK, even when hosted in a tab.
-            if (VisibleConversation(sdkHandle) && ClassName(sdkHandle) == ConversationClass) return sdkHandle;
-            if (String.IsNullOrWhiteSpace(uniquePeer)) return IntPtr.Zero;
             var windows = new List<IntPtr>();
             EnumWindows(delegate(IntPtr hwnd, IntPtr unused)
             {
                 if (VisibleConversation(hwnd)) windows.Add(hwnd);
                 return true;
             }, IntPtr.Zero);
+            return windows;
+        }
+
+        internal static IntPtr FindHistoryWindow(IntPtr sdkHandle, string uniquePeer, bool selectTab)
+        {
+            // Keep a conversation frame supplied by the SDK, even when hosted in a tab.
+            if (VisibleConversation(sdkHandle) && ClassName(sdkHandle) == ConversationClass) return sdkHandle;
+            if (String.IsNullOrWhiteSpace(uniquePeer)) return IntPtr.Zero;
             var matches = new List<IntPtr>();
             var tabs = new List<KeyValuePair<IntPtr, AutomationElement>>();
-            foreach (var window in windows)
+            foreach (var window in VisibleConversationWindows())
             {
                 if (ClassName(window) == ConversationClass)
                 {
@@ -166,7 +171,11 @@ namespace SkypeAssistant
                     try { label = TabTitle(item); } catch (InvalidOperationException) { continue; }
                     if (!CaptionMatchesTab(label, uniquePeer)) continue;
                     object pattern;
-                    if (!item.TryGetCurrentPattern(SelectionItemPattern.Pattern, out pattern)) continue;
+                    if (!item.TryGetCurrentPattern(SelectionItemPattern.Pattern, out pattern))
+                    {
+                        if (CaptionMatchesTab(Caption(window), label)) matches.Add(window);
+                        continue;
+                    }
                     if (((SelectionItemPattern)pattern).Current.IsSelected) matches.Add(window);
                     else tabs.Add(new KeyValuePair<IntPtr, AutomationElement>(window, item));
                 }
