@@ -165,21 +165,33 @@ namespace SkypeAssistant
             return SkypeCapture.ForegroundWindow() == foreground && SkypeCapture.SingleOpenConversation() == window ? result : null;
         }
 
-        internal IntPtr HistoryWindow(string key)
+        internal IntPtr HistoryWindow(string key, bool selectTab = false)
         {
             var entry = chats.FirstOrDefault(pair => pair.Value.Key == key);
             if (entry.Key == null) return IntPtr.Zero;
-            IntPtr window = IntPtr.Zero;
+            IntPtr window = ApiConversationFrame(entry.Key);
+            bool shared = window != IntPtr.Zero && manager.Conversations.Any(c => !c.Equals(entry.Key) && ApiConversationFrame(c) == window);
+            string peer = entry.Value.Title;
+            if (chats.Values.Count(chat => chat.Title == peer) != 1) peer = null;
+            IntPtr matched = SkypeCapture.FindHistoryWindow(shared ? IntPtr.Zero : window, peer, selectTab);
+            if (matched != IntPtr.Zero) return matched;
+            if (window != IntPtr.Zero) window = GetAncestor(window, 2);
+            var single = SkypeCapture.SingleOpenConversation();
+            return chats.Count == 1 && single != IntPtr.Zero && (window == IntPtr.Zero || window == single)
+                ? single : IntPtr.Zero;
+        }
+
+        private static IntPtr ApiConversationFrame(Conversation conversation)
+        {
             try
             {
-                var handle = LyncClient.GetAutomation().GetConversationWindow(entry.Key).Handle;
-                if (handle != IntPtr.Zero) window = GetAncestor(handle, 2); // GA_ROOT
+                var handle = LyncClient.GetAutomation().GetConversationWindow(conversation).Handle;
+                while (handle != IntPtr.Zero && !SkypeCapture.IsConversationWindow(handle))
+                    handle = GetAncestor(handle, 1); // GA_PARENT
+                return handle;
             }
-            catch (LyncClientException) { }
-            catch (COMException) { }
-            if (!SkypeCapture.IsConversationWindow(window)) window = SkypeCapture.SingleOpenConversation();
-            var match = Read(window, true, requireListener: false);
-            return match != null && match.ConversationKey == key ? window : IntPtr.Zero;
+            catch (LyncClientException) { return IntPtr.Zero; }
+            catch (COMException) { return IntPtr.Zero; }
         }
 
         internal WatchReading Read(IntPtr window, bool verifying, bool requireListener = true)

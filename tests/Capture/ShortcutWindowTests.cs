@@ -135,10 +135,16 @@ namespace SkypeAssistant
                                 }));
                                 if (SkypeCapture.Read(foreground).Transcript != "Ben: Merhaba")
                                     throw new Exception("The selected standard tab should identify the conversation.");
-                                dispatcher.Invoke(new Action(delegate { tabs.Items.Add(new TabItem { Header = "Ece" }); tabs.UpdateLayout(); }));
+                                dispatcher.Invoke(new Action(delegate { tabs.Items.Add(new TabItem { Header = "Ece", Content = new TextBlock { Text = "Ece geçmişi" } }); tabs.UpdateLayout(); }));
                                 Reject(delegate { SkypeCapture.Read(foreground); }, "birden fazla sekme");
                                 if (!SkypeCapture.Diagnose(null).Contains("Geçmiş okunabiliyor"))
                                     throw new Exception("Diagnostics should recognize the selected tab with another tab open.");
+                                if (SkypeCapture.FindHistoryWindow(IntPtr.Zero, "Ece", true) != chat ||
+                                    SkypeCapture.FindHistoryWindow(IntPtr.Zero, "Ece", false) != chat)
+                                    throw new Exception("Select a specific background Skype tab for history.");
+                                var plain = SkypeCapture.ReadVisibleHistory(chat, null);
+                                if (!plain.Transcript.Contains("Ece geçmişi") || plain.Transcript.Contains("Merhaba"))
+                                    throw new Exception("Read visible text only from the selected background tab.");
                                 return;
                             }
 

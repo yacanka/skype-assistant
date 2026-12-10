@@ -94,6 +94,51 @@ namespace SkypeAssistant
             return ReadTail(history, selfDisplayName, peer, null, false);
         }
 
+        // Used only for the explicitly requested, editable history preview.
+        internal static string VisibleText(AutomationElement root)
+        {
+            var lines = new List<string>();
+            CollectText(root, root.Current.ProcessId, lines);
+            if (lines.Count == 0) throw new InvalidOperationException("Sohbet bulundu ancak Skype görünür metni erişilebilirlik arayüzüne sunmadı.");
+            return String.Join("\r\n", lines);
+        }
+
+        private static void CollectText(AutomationElement node, int pid, List<string> lines)
+        {
+            var info = node.Current;
+            var type = info.ControlType;
+            if (info.ProcessId != pid || info.IsOffscreen || info.IsPassword ||
+                type == ControlType.Button || type == ControlType.ToolBar ||
+                type == ControlType.Menu || info.AutomationId == "idTablistViewItem" || info.ClassName == "TabListItem") return;
+            object raw;
+            if (type == ControlType.TabItem && (!node.TryGetCurrentPattern(SelectionItemPattern.Pattern, out raw) ||
+                !((SelectionItemPattern)raw).Current.IsSelected)) return;
+            if (type == ControlType.Edit && (!node.TryGetCurrentPattern(ValuePattern.Pattern, out raw) ||
+                !((ValuePattern)raw).Current.IsReadOnly)) return;
+            if ((type == ControlType.Document || type == ControlType.Edit) && node.TryGetCurrentPattern(TextPattern.Pattern, out raw))
+            {
+                var doc = (TextPattern)raw;
+                if (type == ControlType.Document && !Object.Equals(doc.DocumentRange.GetAttributeValue(TextPattern.IsReadOnlyAttribute), true)) return;
+                foreach (var range in doc.GetVisibleRanges())
+                {
+                    string value = range.GetText(-1);
+                    if (!String.IsNullOrWhiteSpace(value)) lines.Add(value);
+                }
+                return;
+            }
+            if (type == ControlType.Text && Visible(node) && !String.IsNullOrWhiteSpace(info.Name))
+            {
+                lines.Add(info.Name);
+                return;
+            }
+            int count = lines.Count;
+            var walker = TreeWalker.ControlViewWalker;
+            for (var child = walker.GetFirstChild(node); child != null; child = walker.GetNextSibling(child))
+                CollectText(child, pid, lines);
+            if (count == lines.Count && type == ControlType.ListItem && Visible(node) && !String.IsNullOrWhiteSpace(info.Name))
+                lines.Add(info.Name);
+        }
+
         internal static WatchReading ReadForWatch(AutomationElement history, string selfDisplayName, string peer, string key,
             string title, bool minimized = false, IntPtr window = default(IntPtr))
         {

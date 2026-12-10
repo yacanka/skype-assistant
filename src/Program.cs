@@ -334,7 +334,7 @@ namespace SkypeAssistant
 
         private async Task<string> ReadHistoryAsync(string key)
         {
-            IntPtr window = lync.HistoryWindow(key);
+            IntPtr window = lync.HistoryWindow(key, selectTab: true);
             if (window == IntPtr.Zero)
                 throw new InvalidOperationException("Seçilen sohbet görünür bir Skype penceresiyle eşleştirilemedi.");
             string name = selfDisplayName;

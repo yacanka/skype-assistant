@@ -26,6 +26,7 @@ namespace SkypeAssistant
 
         private sealed class Source
         {
+            internal bool PreviewText;
             internal int Pid;
             internal IntPtr Frame;
             internal AutomationElement History;
@@ -42,7 +43,7 @@ namespace SkypeAssistant
 
             internal bool Matches(Source other)
             {
-                return Pid == other.Pid && Frame == other.Frame && Title == other.Title && Peer == other.Peer
+                return Pid == other.Pid && Frame == other.Frame && Title == other.Title && Peer == other.Peer && PreviewText == other.PreviewText
                     && HistoryId.SequenceEqual(other.HistoryId) && TabId.SequenceEqual(other.TabId);
             }
         }
@@ -131,6 +132,53 @@ namespace SkypeAssistant
             return complete ? found : IntPtr.Zero;
         }
 
+        internal static bool VisibleConversation(IntPtr window)
+        {
+            return IsConversationWindow(window) && IsWindowVisible(window) && !IsIconic(window);
+        }
+
+        internal static IntPtr FindHistoryWindow(IntPtr sdkHandle, string uniquePeer, bool selectTab)
+        {
+            // Keep a conversation frame supplied by the SDK, even when hosted in a tab.
+            if (VisibleConversation(sdkHandle) && ClassName(sdkHandle) == ConversationClass) return sdkHandle;
+            if (String.IsNullOrWhiteSpace(uniquePeer)) return IntPtr.Zero;
+            var windows = new List<IntPtr>();
+            EnumWindows(delegate(IntPtr hwnd, IntPtr unused)
+            {
+                if (VisibleConversation(hwnd)) windows.Add(hwnd);
+                return true;
+            }, IntPtr.Zero);
+            var matches = new List<IntPtr>();
+            var tabs = new List<KeyValuePair<IntPtr, AutomationElement>>();
+            foreach (var window in windows)
+            {
+                if (ClassName(window) == ConversationClass)
+                {
+                    if (CaptionMatchesTab(Caption(window), uniquePeer)) matches.Add(window);
+                    continue;
+                }
+                var items = ConversationTabs(AutomationElement.FromHandle(window));
+                if (items.Count == 0 && CaptionMatchesTab(Caption(window), uniquePeer)) matches.Add(window);
+                foreach (AutomationElement item in items)
+                {
+                    if (item.Current.IsOffscreen) continue;
+                    string label;
+                    try { label = TabTitle(item); } catch (InvalidOperationException) { continue; }
+                    if (!CaptionMatchesTab(label, uniquePeer)) continue;
+                    object pattern;
+                    if (!item.TryGetCurrentPattern(SelectionItemPattern.Pattern, out pattern)) continue;
+                    if (((SelectionItemPattern)pattern).Current.IsSelected) matches.Add(window);
+                    else tabs.Add(new KeyValuePair<IntPtr, AutomationElement>(window, item));
+                }
+            }
+            if (matches.Count + tabs.Count != 1) return IntPtr.Zero;
+            if (matches.Count == 1) return matches[0];
+            if (!selectTab) return IntPtr.Zero;
+            var selection = (SelectionItemPattern)tabs[0].Value.GetCurrentPattern(SelectionItemPattern.Pattern);
+            selection.Select();
+            return selection.Current.IsSelected ? tabs[0].Key : IntPtr.Zero;
+        }
+
         internal static ChatSnapshot Read(IntPtr expectedWindow)
         {
             return Read(expectedWindow, null);
@@ -146,10 +194,16 @@ namespace SkypeAssistant
         {
             return WithAccessibleWindow(delegate
             {
-                if (!IsConversationWindow(window) || !CanObserve(window, true)) throw Changed();
-                Source before = Locate(window, false);
-                string text = SkypeHistory.Read(before.History, selfDisplayName, before.Peer);
-                if (!before.Matches(Locate(window, false)) || !CanObserve(window, true)) throw Changed();
+                if (!VisibleConversation(window)) throw Changed();
+                Source before = Locate(window, false, preview: true);
+                string text;
+                if (before.PreviewText) text = SkypeHistory.VisibleText(before.History);
+                else
+                {
+                    try { text = SkypeHistory.Read(before.History, selfDisplayName, before.Peer); }
+                    catch (InvalidOperationException) { text = SkypeHistory.VisibleText(before.History); }
+                }
+                if (!before.Matches(Locate(window, false, preview: true)) || !VisibleConversation(window)) throw Changed();
                 return new ChatSnapshot(before.Title, text);
             });
         }
@@ -244,7 +298,7 @@ namespace SkypeAssistant
             }
         }
 
-        private static Source Locate(IntPtr expected, bool requireForeground, bool singleTabOnly = false, bool diagnosing = false)
+        private static Source Locate(IntPtr expected, bool requireForeground, bool singleTabOnly = false, bool diagnosing = false, bool preview = false)
         {
             if (expected == IntPtr.Zero || (requireForeground && ForegroundWindow() != expected))
                 throw new InvalidOperationException("Kısayola, okumak istediğiniz Skype konuşması ön plandayken basın.");
@@ -291,19 +345,22 @@ namespace SkypeAssistant
                 {
                     tabId = Identity(tab);
                     string tabTitle = TabTitle(tab);
-                    if (HasConversationTitle(title) && !CaptionMatchesTab(title, tabTitle))
+                    if (HasConversationTitle(title) && !CaptionMatchesTab(title, tabTitle) && !(preview && frame == expected))
                         throw new InvalidOperationException("Skype pencere başlığı ile seçili sekmenin adı uyuşmuyor. İstediğiniz sekmeyi öne getirip yeniden deneyin.");
                     title = tabTitle;
                 }
             }
-            if (!HasConversationTitle(title))
+            if (!HasConversationTitle(title) && !preview)
                 throw new InvalidOperationException("Skype, açık konuşma için bir ad bildirmedi. İstediğiniz konuşmayı öne getirip yeniden deneyin.");
             AutomationElement chat = frame == expected ? root : AutomationElement.FromHandle(frame);
-            AutomationElement history = SkypeHistory.Locate(chat, pid, diagnosing: diagnosing);
+            AutomationElement history;
+            try { history = SkypeHistory.Locate(chat, pid, diagnosing: diagnosing); }
+            catch (HistoryNotFoundException) { if (!preview) throw; history = chat; }
             string peer = IdentifyPeer(chat, title, windowClass == TabHostClass && tabId.Length == 0 && frame == expected);
             if (requireForeground && ForegroundWindow() != expected)
                 throw AmbiguousTab();
-            return new Source { Pid = pid, Frame = frame, History = history, Title = title, Peer = peer, TabId = tabId, HistoryId = Identity(history) };
+            return new Source { Pid = pid, Frame = frame, History = history, PreviewText = Object.ReferenceEquals(history, chat),
+                Title = title, Peer = peer, TabId = tabId, HistoryId = Identity(history) };
         }
 
         private static string IdentifyPeer(AutomationElement chat, string title, bool relyingOnHostCaption)
@@ -323,13 +380,19 @@ namespace SkypeAssistant
             return CaptionMatchesTab(title, peer) ? peer : null;
         }
 
-        private static AutomationElement SelectedTab(AutomationElement host, bool singleTabOnly, string caption)
+        private static AutomationElementCollection ConversationTabs(AutomationElement host)
         {
-            AutomationElement selected = null;
             AutomationElementCollection tabs = host.FindAll(TreeScope.Descendants, Marker("idTablistViewItem", "TabListItem"));
             if (tabs.Count == 0)
                 tabs = host.FindAll(TreeScope.Descendants,
                     new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.TabItem));
+            return tabs;
+        }
+
+        private static AutomationElement SelectedTab(AutomationElement host, bool singleTabOnly, string caption)
+        {
+            AutomationElement selected = null;
+            var tabs = ConversationTabs(host);
             if (singleTabOnly && tabs.Count > 1)
                 throw new InvalidOperationException("Skype penceresinde birden fazla sekme var. İstediğiniz konuşmayı öne getirip kısayola basın.");
             // Some providers expose the active history directly under the host.
