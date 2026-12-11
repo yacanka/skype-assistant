@@ -34,15 +34,17 @@ namespace SkypeAssistant
         private static void TestHistoryDraft()
         {
             var empty = new LiveTranscript().Read("history-key", "Deniz", IntPtr.Zero);
+            const string recent = "Deniz: Son ileti";
+            string fullHistory = "Deniz: İlk ileti\r\n" + new string('x', 8000) + "\r\n" + recent;
             foreach (bool readable in new[] { true, false })
             {
-                var pending = new System.Threading.Tasks.TaskCompletionSource<string>();
+                var pending = new System.Threading.Tasks.TaskCompletionSource<ChatSnapshot>();
                 Action inspect = null;
                 using (var picker = new ApiChatForm(() => new[] { new ApiChatOption(empty, 1, 0) }, () => "",
-                    key =>
+                    (key, cancellation) =>
                     {
                         Application.OpenForms.OfType<ConversationHistoryForm>().Single().BeginInvoke(inspect);
-                        return readable ? System.Threading.Tasks.Task.FromResult("Deniz: Eski ileti") : pending.Task;
+                        return readable ? System.Threading.Tasks.Task.FromResult(new ChatSnapshot("Deniz", fullHistory)) : pending.Task;
                     }))
                 {
                     Exception failure = null;
@@ -56,14 +58,15 @@ namespace SkypeAssistant
                                 var fields = ControlsIn(history).ToArray();
                                 var input = fields.OfType<TextBox>().Single();
                                 var send = fields.OfType<Button>().Single(b => b.Text == "Yanıt hazırla");
-                                if (readable) Check(input.Text == "Deniz: Eski ileti", "Load existing history");
+                                if (readable) Check(input.Text == fullHistory && send.Enabled,
+                                    "Display the entire captured history and allow a reply from recent context");
                                 else
                                 {
                                     Check(!send.Enabled, "Empty history cannot generate");
                                     input.Text = new string('x', 8001);
                                     Check(!send.Enabled, "Oversize history must be edited");
                                     input.Text = "Deniz: Eski ileti";
-                                    pending.SetResult("Late result");
+                                    pending.SetResult(new ChatSnapshot("Deniz", "Late result"));
                                     Application.DoEvents();
                                     Check(input.Text == "Deniz: Eski ileti", "Preserve pasted history during asynchronous loading");
                                 }
@@ -76,7 +79,7 @@ namespace SkypeAssistant
                     };
                     var result = picker.ShowDialog();
                     if (failure != null) throw failure;
-                    Check(result == DialogResult.OK && picker.SelectedChat.Transcript == "Deniz: Eski ileti" &&
+                    Check(result == DialogResult.OK && picker.SelectedChat.Transcript == (readable ? recent : "Deniz: Eski ileti") &&
                         picker.SelectedChat.ConversationKey == "history-key" && empty.Messages.Length == 0,
                         "Use existing history for selected conversation with zero live events");
                 }

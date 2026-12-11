@@ -5,6 +5,7 @@ using System.Diagnostics;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading;
 using System.Windows.Automation;
 
 namespace SkypeAssistant
@@ -199,26 +200,54 @@ namespace SkypeAssistant
         }
 
         // The caller verifies the SDK conversation key on both sides of this read.
-        internal static ChatSnapshot ReadVisibleHistory(IntPtr window, string selfDisplayName)
+        internal static ChatSnapshot ReadHistory(IntPtr window, string selfDisplayName, bool complete = true,
+            CancellationToken cancellation = default(CancellationToken))
         {
             return WithAccessibleWindow(delegate
             {
+                cancellation.ThrowIfCancellationRequested();
                 if (!VisibleConversation(window)) throw Changed();
                 Source before = Locate(window, false, preview: true);
-                ChatSnapshot result = ReadSnapshot(before, selfDisplayName, allowIncompleteRows: true);
-                if (!before.Matches(Locate(window, false, preview: true)) || !VisibleConversation(window)) throw Changed();
+                Action verify = delegate
+                {
+                    if (!VisibleConversation(window) || !before.Matches(Locate(window, false, preview: true))) throw Changed();
+                };
+                ChatSnapshot result = ReadSnapshot(before, selfDisplayName, allowIncompleteRows: true,
+                    verifyConversation: complete ? verify : null, cancellation: cancellation);
+                verify();
                 return result;
             });
         }
 
-        private static ChatSnapshot ReadSnapshot(Source source, string selfDisplayName, bool allowIncompleteRows = false)
+        private static ChatSnapshot ReadSnapshot(Source source, string selfDisplayName, bool allowIncompleteRows = false,
+            Action verifyConversation = null, CancellationToken cancellation = default(CancellationToken))
         {
-            if (!source.PreviewText)
+            try
             {
-                try { return new ChatSnapshot(source.Title, SkypeHistory.Read(source.History, selfDisplayName, source.Peer)); }
-                catch (InvalidOperationException) { if (!allowIncompleteRows) throw; }
+                if (!source.PreviewText)
+                {
+                    try
+                    {
+                        string text = verifyConversation == null ? SkypeHistory.Read(source.History, selfDisplayName, source.Peer) :
+                            SkypeHistory.ReadComplete(source.History, selfDisplayName, source.Peer, verifyConversation, cancellation);
+                        return new ChatSnapshot(source.Title, text);
+                    }
+                    catch (InvalidOperationException ex)
+                    {
+                        if (!allowIncompleteRows || ex is HistoryScrollIncompleteException) throw;
+                        if (verifyConversation != null) verifyConversation();
+                    }
+                }
+                return new ChatSnapshot(source.Title,
+                    SkypeHistory.VisibleText(source.History, verifyConversation, !source.PreviewText, cancellation), needsReview: true);
             }
-            return new ChatSnapshot(source.Title, SkypeHistory.VisibleText(source.History), needsReview: true);
+            catch (HistoryScrollIncompleteException)
+            {
+                cancellation.ThrowIfCancellationRequested();
+                verifyConversation();
+                return new ChatSnapshot(source.Title, SkypeHistory.VisibleText(source.History, knownHistory: !source.PreviewText),
+                    needsReview: true, historyIncomplete: true);
+            }
         }
 
         internal static string Diagnose(string selfDisplayName, string apiFallback = null)
@@ -280,7 +309,10 @@ namespace SkypeAssistant
                     Source before = locate();
                     if (!bound.Matches(before))
                         throw Changed();
-                    var result = ReadSnapshot(before, selfDisplayName);
+                    Action verify = null;
+                    if (before.PreviewText && !diagnosing)
+                        verify = delegate { if (!before.Matches(locate())) throw Changed(); };
+                    var result = ReadSnapshot(before, selfDisplayName, verifyConversation: verify);
                     Source after = locate();
                     if (!before.Matches(after) || !stillSelected())
                         throw Changed();

@@ -95,7 +95,7 @@ namespace SkypeAssistant
                         string resultText;
                         try
                         {
-                            var history = await Task.Run(() => SkypeCapture.ReadVisibleHistory(apiChat.Window, sender));
+                            var history = await Task.Run(() => SkypeCapture.ReadHistory(apiChat.Window, sender, complete: false));
                             if (IsDisposed) return;
                             var after = activeApiChat();
                             resultText = after == null || after.ConversationKey != apiChat.ConversationKey || after.Window != apiChat.Window

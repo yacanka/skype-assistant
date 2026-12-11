@@ -1,5 +1,6 @@
 using System;
 using System.Drawing;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 
@@ -9,7 +10,27 @@ namespace SkypeAssistant
     {
         private readonly TextBox text = new TextBox { Multiline = true, Dock = DockStyle.Fill,
             ScrollBars = ScrollBars.Vertical, MaxLength = 0, AccessibleName = "Yanıtta kullanılacak sohbet geçmişi" };
-        internal string Transcript { get { return text.Text.Trim(); } }
+        private bool loadedHistory;
+
+        internal string Transcript
+        {
+            get
+            {
+                string history = text.Text.Trim();
+                int start = history.Length - TranscriptTail.CharacterLimit;
+                if (!loadedHistory || start <= 0)
+                    return history;
+                if (history[start - 1] != '\n')
+                {
+                    int lineBreak = history.IndexOf('\n', start);
+                    if (lineBreak >= 0)
+                        start = lineBreak + 1;
+                }
+                if (Char.IsLowSurrogate(history[start]))
+                    ++start;
+                return history.Substring(start).TrimStart();
+            }
+        }
 
         internal static IntPtr ChooseWindow(Form owner)
         {
@@ -39,7 +60,7 @@ namespace SkypeAssistant
             }
         }
 
-        internal ConversationHistoryForm(string title, Func<Task<string>> load)
+        internal ConversationHistoryForm(string title, Func<CancellationToken, Task<ChatSnapshot>> load)
         {
             Text = "Sohbet geçmişi – " + title;
             Font = SystemFonts.MessageBoxFont;
@@ -53,7 +74,7 @@ namespace SkypeAssistant
             layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             Controls.Add(layout);
-            var status = new Label { AutoSize = true, Dock = DockStyle.Fill, Text = "Skype penceresindeki iletiler okunuyor…" };
+            var status = new Label { AutoSize = true, Dock = DockStyle.Fill, Text = "Skype sohbet geçmişi okunuyor…" };
             var hint = new Label { AutoSize = true, Dock = DockStyle.Fill,
                 Text = "Skype’taki iletileri adlarıyla birlikte kopyalayıp buraya yapıştırabilirsiniz. Yanıt aşağıdaki metinden hazırlanır." };
             layout.Controls.Add(status, 0, 0);
@@ -70,23 +91,33 @@ namespace SkypeAssistant
             text.TextChanged += delegate
             {
                 edited = true;
-                int length = Transcript.Length;
-                prepare.Enabled = length > 0 && length <= TranscriptTail.CharacterLimit;
-                count.Text = length + " / " + TranscriptTail.CharacterLimit;
-                if (length > TranscriptTail.CharacterLimit) count.Text += " · Metni kısaltın";
+                int length = text.Text.Trim().Length;
+                prepare.Enabled = length > 0 && (loadedHistory || length <= TranscriptTail.CharacterLimit);
+                count.Text = loadedHistory ? length.ToString("N0") + " karakter" : length + " / " + TranscriptTail.CharacterLimit;
+                if (length > TranscriptTail.CharacterLimit)
+                    count.Text += loadedHistory ? " · Yanıtta son " + TranscriptTail.CharacterLimit.ToString("N0") + " karaktere kadar kullanılır" : " · Metni kısaltın";
             };
             Shown += async delegate
             {
-                string result = null;
+                ChatSnapshot result = null;
                 string message = "Otomatik okuma yapılamadı.";
-                try { result = await load(); }
-                catch (InvalidOperationException ex) { message = ex.Message; }
-                catch (Exception) { }
+                using (var cancellation = new CancellationTokenSource())
+                {
+                    FormClosedEventHandler cancel = delegate { cancellation.Cancel(); };
+                    FormClosed += cancel;
+                    try { result = await load(cancellation.Token); }
+                    catch (OperationCanceledException) { return; }
+                    catch (InvalidOperationException ex) { message = ex.Message; }
+                    catch (Exception) { }
+                    finally { FormClosed -= cancel; }
+                }
                 if (IsDisposed || Disposing) return;
                 if (edited) { status.Text = "Girdiğiniz sohbet geçmişi"; return; }
-                if (String.IsNullOrWhiteSpace(result)) { status.Text = message; return; }
-                text.Text = result;
-                status.Text = "Skype penceresinden okunan geçmiş";
+                if (result == null || String.IsNullOrWhiteSpace(result.Transcript)) { status.Text = message; return; }
+                loadedHistory = true;
+                text.Text = result.Transcript;
+                status.Text = result.HistoryIncomplete ? "Geçmiş tam okunamadı. Okunabilen iletiler aşağıda." :
+                    "Skype penceresinden okunan geçmiş";
             };
         }
     }

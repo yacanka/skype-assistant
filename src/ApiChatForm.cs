@@ -1,6 +1,7 @@
 using System;
 using System.Drawing;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 
@@ -34,7 +35,8 @@ namespace SkypeAssistant
         private readonly Func<string> connectionStatus;
         internal WatchReading SelectedChat { get; private set; }
 
-        internal ApiChatForm(Func<ApiChatOption[]> read, Func<string> connectionStatus, Func<string, Task<string>> readHistory = null)
+        internal ApiChatForm(Func<ApiChatOption[]> read, Func<string> connectionStatus,
+            Func<string, CancellationToken, Task<ChatSnapshot>> readHistory = null)
         {
             this.read = read;
             this.connectionStatus = connectionStatus;
@@ -64,8 +66,8 @@ namespace SkypeAssistant
             history.Click += delegate
             {
                 var selected = ((ApiChatOption)chats.SelectedItem).Reading;
-                using (var dialog = new ConversationHistoryForm(selected.Title, () => readHistory == null ?
-                    Task.FromResult<string>(null) : readHistory(selected.ConversationKey)))
+                using (var dialog = new ConversationHistoryForm(selected.Title, cancellation => readHistory == null ?
+                    Task.FromResult<ChatSnapshot>(null) : readHistory(selected.ConversationKey, cancellation)))
                 {
                     if (dialog.ShowDialog(this) != DialogResult.OK) return;
                     Reload();

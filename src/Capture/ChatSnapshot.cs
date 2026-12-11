@@ -8,12 +8,14 @@ namespace SkypeAssistant
         internal readonly string Title;
         internal readonly string Transcript;
         internal readonly bool NeedsReview;
+        internal readonly bool HistoryIncomplete;
 
-        internal ChatSnapshot(string title, string transcript, bool needsReview = false)
+        internal ChatSnapshot(string title, string transcript, bool needsReview = false, bool historyIncomplete = false)
         {
             Title = title;
             Transcript = transcript;
             NeedsReview = needsReview;
+            HistoryIncomplete = historyIncomplete;
         }
     }
 
@@ -40,6 +42,22 @@ namespace SkypeAssistant
 
         internal bool AddEarlier(string body, string author, bool? outgoing, string selfDisplayName, out bool self)
         {
+            string line = FormatLine(body, author, outgoing, selfDisplayName, peer, out self);
+            int addition = line.Length + (latestFirst.Count == 0 ? 0 : 2);
+            if (addition > CharacterLimit - length)
+            {
+                if (latestFirst.Count == 0)
+                    throw new InvalidOperationException("Son ileti 8.000 karakterlik bağlama tam olarak sığmıyor.");
+                return false;
+            }
+            latestFirst.Add(line);
+            length += addition;
+            return latestFirst.Count < MessageLimit && length < CharacterLimit;
+        }
+
+        internal static string FormatLine(string body, string author, bool? outgoing, string selfDisplayName, string peer,
+            out bool self)
+        {
             if (String.IsNullOrWhiteSpace(body))
                 throw new InvalidOperationException("Skype bir iletinin tam metnini sunmadı.");
 
@@ -63,17 +81,7 @@ namespace SkypeAssistant
             string speaker = self ? "Ben" : "Karşı taraf";
             if (author.Length > 0)
                 speaker += " (" + author + ")";
-            string line = speaker + ": " + body;
-            int addition = line.Length + (latestFirst.Count == 0 ? 0 : 2);
-            if (addition > CharacterLimit - length)
-            {
-                if (latestFirst.Count == 0)
-                    throw new InvalidOperationException("Son ileti 8.000 karakterlik bağlama tam olarak sığmıyor.");
-                return false;
-            }
-            latestFirst.Add(line);
-            length += addition;
-            return latestFirst.Count < MessageLimit && length < CharacterLimit;
+            return speaker + ": " + body;
         }
 
         internal string Finish()

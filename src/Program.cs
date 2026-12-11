@@ -306,7 +306,7 @@ namespace SkypeAssistant
                 if (stopping) return;
                 if (chat.NeedsReview)
                 {
-                    using (var review = new ConversationHistoryForm(chat.Title, () => Task.FromResult(chat.Transcript)))
+                    using (var review = new ConversationHistoryForm(chat.Title, _ => Task.FromResult(chat)))
                     {
                         if (review.ShowDialog() != DialogResult.OK || stopping) return;
                         chat = new ChatSnapshot(chat.Title, review.Transcript);
@@ -339,7 +339,7 @@ namespace SkypeAssistant
             finally { busy = false; }
         }
 
-        private async Task<string> ReadHistoryAsync(string key)
+        private async Task<ChatSnapshot> ReadHistoryAsync(string key, CancellationToken cancellation)
         {
             IntPtr window = lync.HistoryWindow(key, selectTab: true);
             bool manual = window == IntPtr.Zero;
@@ -349,11 +349,11 @@ namespace SkypeAssistant
                 throw new InvalidOperationException("Geçmişi okumak için bir Skype penceresi seçin.");
             string caption = SkypeCapture.Caption(window);
             string name = selfDisplayName;
-            var history = await Task.Run(() => SkypeCapture.ReadVisibleHistory(window, name));
+            var history = await Task.Run(() => SkypeCapture.ReadHistory(window, name, cancellation: cancellation), cancellation);
             if (stopping || (manual ? !SkypeCapture.VisibleConversation(window) || SkypeCapture.Caption(window) != caption
                                     : lync.HistoryWindow(key) != window))
                 throw new InvalidOperationException("Geçmiş okunurken Skype konuşması değişti.");
-            return history.Transcript;
+            return history;
         }
 
         private void ShowDraft(string title, string transcript, string path, string preparedReply, Form owner = null)

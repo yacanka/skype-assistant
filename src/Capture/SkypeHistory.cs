@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text.RegularExpressions;
+using System.Threading;
 using System.Windows.Automation;
 
 namespace SkypeAssistant
@@ -36,6 +38,20 @@ namespace SkypeAssistant
             new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.DataGrid));
         private static readonly TreeWalker MessageParents = new TreeWalker(new OrCondition(Containers, Row, History));
         private static readonly Condition MessageBody = SkypeCapture.Marker(Body);
+        private const string PreviewSender = @"[^:\n,]{1,256}?";
+        private const string PreviewSeparator = @"[ \t]*,[ \t]*,[ \t]*";
+        private const string PreviewTime = @"(?:[01]?\d|2[0-3]):[0-5]\d(?:[ \t]+(?:AM|PM))?";
+        private const string NewMessagePrefix = "New message from ";
+        // This Skype provider combines sender, body and time in one accessibility label.
+        private static readonly Regex PreviewMessage = new Regex(
+            @"^(?<sender>" + PreviewSender + "):" + PreviewSeparator +
+            @"(?<body>(?:[^\n]|\n(?!" + PreviewSender + ":" + PreviewSeparator + @"))*?)" +
+            PreviewSeparator + @"(?<time>" + PreviewTime + @")(?:[ \t]*,)?(?:[ \t]*\.)?[ \t]*$" +
+            @"(?:\n[ \t]*\k<time>[ \t]*$)?",
+            RegexOptions.Multiline | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        private static readonly Regex PreviewNotice = new Regex(
+            @"^[ \t]*Güvenliğiniz için mesajlarınız kayıt altına alınmaktadır\.[ \t]*$(?:\n[ \t]*" + PreviewTime + @"[ \t]*$)?",
+            RegexOptions.Multiline);
 
         internal static AutomationElement Locate(AutomationElement root, int pid, bool minimized = false, bool diagnosing = false)
         {
@@ -100,17 +116,148 @@ namespace SkypeAssistant
             return ReadTail(history, selfDisplayName, peer, null, false);
         }
 
-        // Used only for the explicitly requested, editable history preview.
-        internal static string VisibleText(AutomationElement root)
+        internal static string ReadComplete(AutomationElement history, string selfDisplayName, string peer, Action verifyConversation,
+            CancellationToken cancellation)
         {
-            var lines = new List<string>();
-            int visited = 0;
-            CollectText(root, root.Current.ProcessId, lines, false, ref visited);
-            if (lines.Count == 0) throw new VisibleTextUnavailableException(root.Current.ClassName, visited);
-            return String.Join("\r\n", lines);
+            AutomationElement scrollScope;
+            HistoryScroll scroll = FindHistoryScroll(history, true, out scrollScope);
+            var cache = RowCache();
+            Func<List<HistoryLine>> readPage = delegate
+            {
+                var page = new List<HistoryLine>();
+                foreach (AutomationElement row in LatestRows(history, false).Reverse())
+                {
+                    cancellation.ThrowIfCancellationRequested();
+                    if (scroll != null && !Visible(row))
+                        continue;
+                    Message message;
+                    if (TryReadRow(row, cache, false, -1, out message) && message != null)
+                    {
+                        bool outgoing;
+                        string line = TranscriptTail.FormatLine(message.Body, message.Speaker, message.Outgoing, selfDisplayName, peer, out outgoing);
+                        page.Add(new HistoryLine(row, line));
+                    }
+                }
+                return page;
+            };
+            List<HistoryLine> lines = scroll == null ? readPage() : scroll.Read(readPage, verifyConversation, cancellation);
+            if (lines.Count == 0)
+                throw new InvalidOperationException("Seçili konuşmada okunabilir bir yazılı ileti bulunamadı.");
+            return String.Join("\r\n", lines.Select(line => line.Text));
         }
 
-        private static void CollectText(AutomationElement node, int pid, List<string> lines, bool inNetList, ref int visited)
+        // Used only for the explicitly requested, editable history preview.
+        internal static string VisibleText(AutomationElement root, Action verifyConversation = null, bool knownHistory = false,
+            CancellationToken cancellation = default(CancellationToken))
+        {
+            List<HistoryLine> lines;
+            bool scoped = knownHistory;
+            int visited = 0;
+            if (verifyConversation == null)
+                lines = TextPage(root, false, out visited);
+            else
+            {
+                AutomationElement scope;
+                HistoryScroll scroll = FindHistoryScroll(root, knownHistory, out scope);
+                scoped |= scroll != null;
+                lines = scroll == null ? TextPage(root, true, out visited) :
+                    scroll.Read(() => TextPage(scope, true, out visited), verifyConversation, cancellation);
+            }
+            if (lines.Count == 0) throw new VisibleTextUnavailableException(root.Current.ClassName, visited);
+            return FormatVisibleText(String.Join("\r\n", lines.Select(line => line.Text)), scoped);
+        }
+
+        private static HistoryScroll FindHistoryScroll(AutomationElement root, bool knownHistory, out AutomationElement scope)
+        {
+            scope = root;
+            if (knownHistory)
+            {
+                HistoryScroll direct = HistoryScroll.Find(root, true);
+                if (direct != null)
+                    return direct;
+            }
+
+            var scrollControls = new OrCondition(Containers, SkypeCapture.Marker("NetUIListView"),
+                new PropertyCondition(AutomationElement.IsScrollPatternAvailableProperty, true));
+            int pid = root.Current.ProcessId;
+            HistoryScroll found = null;
+            foreach (AutomationElement item in root.FindAll(TreeScope.Element | TreeScope.Descendants, scrollControls))
+            {
+                var info = item.Current;
+                if (info.ProcessId != pid || !Visible(item) || info.ControlType == ControlType.Edit)
+                    continue;
+                bool nativeList = info.ClassName == "NetUIListView";
+                HistoryScroll scroll = HistoryScroll.Find(item, nativeList || item.FindFirst(TreeScope.Element, Containers) != null);
+                if (scroll == null)
+                    continue;
+                int ignored;
+                if (!knownHistory && !nativeList && !TextPage(item, false, out ignored).Any(line => HasMessageLabel(line.Text)))
+                    continue;
+
+                if (found != null && !DescendsFrom(item, scope))
+                {
+                    if (DescendsFrom(scope, item))
+                        continue;
+                    throw new HistoryScrollIncompleteException();
+                }
+                scope = item;
+                found = scroll;
+            }
+            return found;
+        }
+
+        private static List<HistoryLine> TextPage(AutomationElement root, bool fullDocuments, out int visited)
+        {
+            visited = 0;
+            var lines = new List<HistoryLine>();
+            CollectText(root, root.Current.ProcessId, lines, false, fullDocuments, ref visited);
+            return lines;
+        }
+
+        private static bool HasMessageLabel(string value)
+        {
+            return !String.IsNullOrEmpty(value) && PreviewMessage.IsMatch(NormalizeNewlines(value));
+        }
+
+        private static string NormalizeNewlines(string value)
+        {
+            return value.Replace("\r\n", "\n").Replace('\r', '\n');
+        }
+
+        private static string FormatVisibleText(string raw, bool scoped)
+        {
+            string text = NormalizeNewlines(raw);
+            Match message = PreviewMessage.Match(text);
+            if (!message.Success)
+                return raw;
+
+            var blocks = new List<string>();
+            // Only the window-wide fallback can include the profile header before the first message.
+            int end = scoped ? 0 : message.Index;
+            while (message.Success)
+            {
+                AppendUnwrappedText(blocks, text.Substring(end, message.Index - end));
+                string sender = message.Groups["sender"].Value.Trim();
+                if (sender.StartsWith(NewMessagePrefix, StringComparison.OrdinalIgnoreCase))
+                    sender = sender.Substring(NewMessagePrefix.Length).TrimStart();
+                blocks.Add("[" + message.Groups["time"].Value + "] " + sender + ": " + message.Groups["body"].Value.Trim());
+
+                end = message.Index + message.Length;
+                message = message.NextMatch();
+            }
+            AppendUnwrappedText(blocks, text.Substring(end));
+            return String.Join("\n\n", blocks).Replace("\n", "\r\n");
+        }
+
+        private static void AppendUnwrappedText(List<string> blocks, string unwrapped)
+        {
+            string remainder = PreviewNotice.Replace(unwrapped, "").Trim();
+            if (remainder.Length > 0)
+                blocks.Add(remainder);
+        }
+
+        private static void CollectText(AutomationElement node, int pid, List<HistoryLine> lines, bool inNetList,
+            bool fullDocuments, ref int visited)
         {
             visited++;
             var info = node.Current;
@@ -128,26 +275,32 @@ namespace SkypeAssistant
             {
                 var doc = (TextPattern)raw;
                 if (type == ControlType.Document && !Object.Equals(doc.DocumentRange.GetAttributeValue(TextPattern.IsReadOnlyAttribute), true)) return;
-                foreach (var range in doc.GetVisibleRanges())
+                var ranges = fullDocuments ? new[] { doc.DocumentRange } : doc.GetVisibleRanges();
+                foreach (var range in ranges)
                 {
                     string value = range.GetText(-1);
-                    if (!String.IsNullOrWhiteSpace(value)) lines.Add(value);
+                    if (!String.IsNullOrWhiteSpace(value)) lines.Add(new HistoryLine(node, value));
                 }
                 return;
             }
             if (type == ControlType.Text && Visible(node) && !String.IsNullOrWhiteSpace(info.Name))
             {
-                lines.Add(info.Name);
+                lines.Add(new HistoryLine(node, info.Name));
+                return;
+            }
+            bool listRow = type == ControlType.ListItem || (inNetList && type == ControlType.DataItem);
+            if (listRow && HasMessageLabel(info.Name) && Visible(node))
+            {
+                lines.Add(new HistoryLine(node, info.Name));
                 return;
             }
             int count = lines.Count;
             // Office providers can expose text leaves only in the raw accessibility tree.
             var walker = TreeWalker.RawViewWalker;
             for (var child = walker.GetFirstChild(node); child != null; child = walker.GetNextSibling(child))
-                CollectText(child, pid, lines, inNetList, ref visited);
-            if (count == lines.Count && (type == ControlType.ListItem || (inNetList && type == ControlType.DataItem)) &&
-                Visible(node) && !String.IsNullOrWhiteSpace(info.Name))
-                lines.Add(info.Name);
+                CollectText(child, pid, lines, inNetList, fullDocuments, ref visited);
+            if (count == lines.Count && listRow && Visible(node) && !String.IsNullOrWhiteSpace(info.Name))
+                lines.Add(new HistoryLine(node, info.Name));
         }
 
         internal static WatchReading ReadForWatch(AutomationElement history, string selfDisplayName, string peer, string key,
@@ -198,75 +351,29 @@ namespace SkypeAssistant
             bool watch = messages != null;
             bool scrollKnown = newestOnly || RequireLatest(history, watch, minimized);
             var transcript = new TranscriptTail(peer);
-            var cache = new CacheRequest();
-            cache.Add(AutomationElement.AutomationIdProperty);
-            cache.Add(AutomationElement.ClassNameProperty);
-            cache.Add(AutomationElement.NameProperty);
-            cache.Add(AutomationElement.IsOffscreenProperty);
-            cache.Add(AutomationElement.BoundingRectangleProperty);
+            var cache = RowCache();
             AutomationElement lastRow = null;
             var rowIds = new HashSet<string>(StringComparer.Ordinal);
             foreach (AutomationElement row in LatestRows(history, newestOnly))
             {
                 if (lastRow == null)
                     lastRow = row;
-                AutomationElementCollection details;
-                using (cache.Activate())
-                    details = row.FindAll(TreeScope.Element | TreeScope.Descendants, Details);
-                AutomationElement bodyElement = null;
-                string speaker = null;
-                bool divider = false, sent = false, received = false, unfinished = false;
-                foreach (AutomationElement element in details)
-                {
-                    var info = element.Cached;
-                    string id = info.AutomationId, kind = info.ClassName;
-                    if (Body.Contains(id) || Body.Contains(kind))
-                    {
-                        if (bodyElement != null)
-                            throw UnsupportedRow();
-                        bodyElement = element;
-                    }
-                    if ((Author.Contains(id) || Author.Contains(kind)) && !String.IsNullOrWhiteSpace(info.Name))
-                    {
-                        string name = info.Name.Trim();
-                        if (speaker != null && speaker != name)
-                            throw TranscriptTail.UnknownAuthor();
-                        speaker = name;
-                    }
-                    if (Unsent.Contains(id) || Unsent.Contains(kind))
-                    {
-                        var rect = info.BoundingRectangle;
-                        unfinished |= minimized || (!info.IsOffscreen && !rect.IsEmpty && rect.Width > 0 && rect.Height > 0);
-                    }
-                    divider |= Dividers.Contains(id) || Dividers.Contains(kind);
-                    sent |= id == "TextItemSent" || kind == "TextItemSent";
-                    received |= id == "TextItemReceived" || kind == "TextItemReceived";
-                }
-                if (bodyElement == null && divider)
+                Message message;
+                if (!TryReadRow(row, cache, minimized, TranscriptTail.CharacterLimit + 1, out message))
+                    return null;
+                if (message == null)
                     continue;
-                if (bodyElement == null && minimized)
-                    return null;
-                if (bodyElement == null)
-                    throw UnsupportedRow();
-                if (unfinished && minimized)
-                    return null;
-                if (unfinished)
-                    throw new InvalidOperationException("Konuşmada tamamlanmamış bir ileti var. Uzun iletiyi genişletin veya gönderimin bitmesini bekleyin.");
-                if (sent && received)
-                    throw TranscriptTail.UnknownAuthor();
-                bool? outgoing = sent || received ? (bool?)sent : null;
-                string body = ReadBody(bodyElement);
                 bool self;
                 int previousCount = transcript.Count;
-                bool more = transcript.AddEarlier(body, speaker, outgoing, selfDisplayName, out self);
+                bool more = transcript.AddEarlier(message.Body, message.Speaker, message.Outgoing, selfDisplayName, out self);
                 if (watch && previousCount != transcript.Count)
                 {
                     string rowId = SkypeCapture.RuntimeKey(row);
                     if (!rowIds.Add(rowId))
                         throw UnsupportedRow();
-                    string name = speaker ?? "";
-                    string id = rowId + "|" + (self ? "1" : "0") + "|" + name.Length + "|" + name + body;
-                    messages.Add(new WatchMessage(id, body, self));
+                    string name = message.Speaker ?? "";
+                    string id = rowId + "|" + (self ? "1" : "0") + "|" + name.Length + "|" + name + message.Body;
+                    messages.Add(new WatchMessage(id, message.Body, self));
                 }
                 if (!more || newestOnly)
                     break;
@@ -298,6 +405,80 @@ namespace SkypeAssistant
             return transcript.Finish();
         }
 
+        private sealed class Message
+        {
+            internal readonly string Body;
+            internal readonly string Speaker;
+            internal readonly bool? Outgoing;
+
+            internal Message(string body, string speaker, bool? outgoing)
+            {
+                Body = body;
+                Speaker = speaker;
+                Outgoing = outgoing;
+            }
+        }
+
+        private static CacheRequest RowCache()
+        {
+            var cache = new CacheRequest();
+            cache.Add(AutomationElement.AutomationIdProperty);
+            cache.Add(AutomationElement.ClassNameProperty);
+            cache.Add(AutomationElement.NameProperty);
+            cache.Add(AutomationElement.IsOffscreenProperty);
+            cache.Add(AutomationElement.BoundingRectangleProperty);
+            return cache;
+        }
+
+        private static bool TryReadRow(AutomationElement row, CacheRequest cache, bool minimized, int maxBody, out Message message)
+        {
+            message = null;
+            AutomationElementCollection details;
+            using (cache.Activate())
+                details = row.FindAll(TreeScope.Element | TreeScope.Descendants, Details);
+            AutomationElement bodyElement = null;
+            string speaker = null;
+            bool divider = false, sent = false, received = false, unfinished = false;
+            foreach (AutomationElement element in details)
+            {
+                var info = element.Cached;
+                string id = info.AutomationId, kind = info.ClassName;
+                if (Body.Contains(id) || Body.Contains(kind))
+                {
+                    if (bodyElement != null)
+                        throw UnsupportedRow();
+                    bodyElement = element;
+                }
+                if ((Author.Contains(id) || Author.Contains(kind)) && !String.IsNullOrWhiteSpace(info.Name))
+                {
+                    string name = info.Name.Trim();
+                    if (speaker != null && speaker != name)
+                        throw TranscriptTail.UnknownAuthor();
+                    speaker = name;
+                }
+                if (Unsent.Contains(id) || Unsent.Contains(kind))
+                {
+                    var rect = info.BoundingRectangle;
+                    unfinished |= minimized || (!info.IsOffscreen && !rect.IsEmpty && rect.Width > 0 && rect.Height > 0);
+                }
+                divider |= Dividers.Contains(id) || Dividers.Contains(kind);
+                sent |= id == "TextItemSent" || kind == "TextItemSent";
+                received |= id == "TextItemReceived" || kind == "TextItemReceived";
+            }
+            if (bodyElement == null && divider)
+                return true;
+            if (minimized && (bodyElement == null || unfinished))
+                return false;
+            if (bodyElement == null)
+                throw UnsupportedRow();
+            if (unfinished)
+                throw new InvalidOperationException("Konuşmada tamamlanmamış bir ileti var. Uzun iletiyi genişletin veya gönderimin bitmesini bekleyin.");
+            if (sent && received)
+                throw TranscriptTail.UnknownAuthor();
+            message = new Message(ReadBody(bodyElement, maxBody), speaker, sent || received ? (bool?)sent : null);
+            return true;
+        }
+
         private static bool ConfirmedEmpty(AutomationElement history)
         {
             object raw;
@@ -313,7 +494,7 @@ namespace SkypeAssistant
             return new InvalidOperationException("Skype bir iletiyi tek bir tam metin olarak sunmadı. Bu konuşmadaki öğe türü desteklenmiyor.");
         }
 
-        private static string ReadBody(AutomationElement element)
+        private static string ReadBody(AutomationElement element, int maxBody)
         {
             if (element.Current.IsPassword || element.Current.ControlType == ControlType.Edit)
                 throw new InvalidOperationException("Skype ileti metnini salt okunur olarak ayırt etmedi.");
@@ -327,7 +508,7 @@ namespace SkypeAssistant
                     return value.Value;
             }
             if (element.TryGetCurrentPattern(TextPattern.Pattern, out pattern))
-                return ((TextPattern)pattern).DocumentRange.GetText(TranscriptTail.CharacterLimit + 1);
+                return ((TextPattern)pattern).DocumentRange.GetText(maxBody);
             if (element.Current.ControlType == ControlType.Text)
                 return element.Current.Name;
             throw new InvalidOperationException("Skype bir iletinin tam metnini erişilebilirlik arayüzüne sunmadı.");

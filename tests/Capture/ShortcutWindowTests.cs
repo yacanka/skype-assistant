@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Windows;
@@ -12,6 +13,13 @@ namespace SkypeAssistant
     internal static class ShortcutWindowTests
     {
         private static readonly WindowProcedure DefaultProcedure = DefWindowProc;
+
+        private sealed class MessageLabel
+        {
+            private readonly string value;
+            internal MessageLabel(string value) { this.value = value; }
+            public override string ToString() { return value; }
+        }
 
         private delegate IntPtr WindowProcedure(IntPtr window, uint message, IntPtr wParam, IntPtr lParam);
 
@@ -108,7 +116,7 @@ namespace SkypeAssistant
                             ChatSnapshot snapshot = read();
                             if (snapshot.Title != "Deniz" || snapshot.Transcript != "Ben: Merhaba")
                                 throw new Exception("The shortcut did not read the single visible background conversation.");
-                            ChatSnapshot existing = SkypeCapture.ReadVisibleHistory(chat, null);
+                            ChatSnapshot existing = SkypeCapture.ReadHistory(chat, null);
                             if (existing.Title != snapshot.Title || existing.Transcript != snapshot.Transcript)
                                 throw new Exception("Read the selected window's existing messages without any live SDK events.");
 
@@ -163,9 +171,71 @@ namespace SkypeAssistant
                                 if (SkypeCapture.FindHistoryWindow(IntPtr.Zero, "Ece", true) != chat ||
                                     SkypeCapture.FindHistoryWindow(IntPtr.Zero, "Ece", false) != chat)
                                     throw new Exception("Select a specific background Skype tab for history.");
-                                var plain = SkypeCapture.ReadVisibleHistory(chat, null);
+                                var plain = SkypeCapture.ReadHistory(chat, null);
                                 if (!plain.Transcript.Contains("Ece geçmişi") || plain.Transcript.Contains("Merhaba"))
                                     throw new Exception("Read visible text only from the selected background tab.");
+                                dispatcher.Invoke(new Action(delegate
+                                {
+                                    var pane = new StackPanel();
+                                    foreach (string entry in new[]
+                                    {
+                                        "Ece", "Uçuş Ekibi", ".", "Away 14 hours",
+                                        "Deniz : , , Selam Ece\nNasılsın?, , 11:30, .", "11:30",
+                                        "New message from Ece: , , İyiyim, teşekkürler :)\r\n\r\nToplantı 12:25'te, uygun musun?, , 12:25,", "12:25",
+                                        "Güvenliğiniz için mesajlarınız kayıt altına alınmaktadır.", "08:32"
+                                    })
+                                        pane.Children.Add(new TextBlock { Text = entry });
+                                    ((TabItem)tabs.SelectedItem).Content = pane;
+                                    tabs.UpdateLayout();
+                                }));
+                                var formatted = SkypeCapture.ReadHistory(chat, null);
+                                const string expected = "[11:30] Deniz: Selam Ece\r\nNasılsın?\r\n\r\n" +
+                                    "[12:25] Ece: İyiyim, teşekkürler :)\r\n\r\nToplantı 12:25'te, uygun musun?";
+                                if (!formatted.NeedsReview || formatted.Transcript != expected)
+                                    throw new Exception("Visible messages must keep their authors, times and paragraphs without Skype chrome: " + formatted.Transcript);
+                                var bodies = Enumerable.Range(1, 30).Select(n => n == 13 || n == 14 ? "Aynı ileti" : "İleti " + n).ToArray();
+                                dispatcher.Invoke(new Action(delegate
+                                {
+                                    var list = new ListBox { Height = 105 };
+                                    AutomationProperties.SetAutomationId(list, "UnmarkedConversation");
+                                    list.Items.Add(new MessageLabel("Ece: Önceki biçimde kaydedilen ileti"));
+                                    foreach (string body in bodies)
+                                        list.Items.Add(new MessageLabel("New message from Ece: , , " + body + ", , 12:25,"));
+                                    ((TabItem)tabs.SelectedItem).Content = list;
+                                    tabs.UpdateLayout();
+                                    list.ScrollIntoView(list.Items[19]);
+                                    tabs.UpdateLayout();
+                                }));
+                                var listElement = AutomationElement.FromHandle(chat).FindFirst(TreeScope.Descendants,
+                                    new PropertyCondition(AutomationElement.AutomationIdProperty, "UnmarkedConversation"));
+                                var scroller = (ScrollPattern)listElement.GetCurrentPattern(ScrollPattern.Pattern);
+                                double initialPosition = scroller.Current.VerticalScrollPercent;
+                                var complete = SkypeCapture.ReadHistory(chat, null);
+                                if (complete.Transcript != "Ece: Önceki biçimde kaydedilen ileti\r\n\r\n" +
+                                    String.Join("\r\n\r\n", bodies.Select(body => "[12:25] Ece: " + body)))
+                                    throw new Exception("Read all pages in order, including identical messages: " + complete.Transcript);
+                                if (Math.Abs(scroller.Current.VerticalScrollPercent - initialPosition) > 0.01)
+                                    throw new Exception("Restore the original chat scroll position after the history read.");
+                                dispatcher.Invoke(new Action(delegate
+                                {
+                                    var list = new ListBox { Height = 105 };
+                                    AutomationProperties.SetAutomationId(list, "ChatHistoryListViewId");
+                                    foreach (string body in bodies)
+                                    {
+                                        var bodyLabel = new TextBlock { Text = body };
+                                        AutomationProperties.SetAutomationId(bodyLabel, "idMessage-MessageItem");
+                                        var item = new ListBoxItem { Content = bodyLabel };
+                                        AutomationProperties.SetAutomationId(item, "TextItemSent");
+                                        list.Items.Add(item);
+                                    }
+                                    ((TabItem)tabs.SelectedItem).Content = list;
+                                    tabs.UpdateLayout();
+                                    list.ScrollIntoView(list.Items[bodies.Length - 1]);
+                                    tabs.UpdateLayout();
+                                }));
+                                var structured = SkypeCapture.ReadHistory(chat, null);
+                                if (structured.Transcript != String.Join("\r\n", bodies.Select(body => "Ben: " + body)))
+                                    throw new Exception("Read the structured history beyond the latest-message limit: " + structured.Transcript);
                                 return;
                             }
 
@@ -200,7 +270,7 @@ namespace SkypeAssistant
                         return 1;
                     }
                 }
-                Console.WriteLine(tabHost ? "Tab host with no tab items, empty conversation and standard tabs passed." :
+                Console.WriteLine(tabHost ? "Tab host, message formatting, full scrollback, duplicate messages and scroll restoration passed." :
                     "Shortcut discovery, diagnostics, foreground-only capture and explicit verification passed.");
                 return 0;
             }
